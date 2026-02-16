@@ -7,22 +7,25 @@
 # -----------------------------------------------------
 - id: 'dad_track_last_activity'
   alias: 'Dad - Track Last Activity'
-  description: 'Records timestamp whenever presence/motion is detected'
+  description: 'Records timestamp whenever actual presence/motion is detected'
   mode: restart
   trigger:
+    # Shower room presence detected
     - platform: state
-      entity_id: sensor.xiaomi_03_85df_occupancy_sensor
+      entity_id: binary_sensor.shower_room_occupied
+      to: 'on'
+    # Bedroom presence detected
     - platform: state
-      entity_id: sensor.xiaomi_03_b987_occupancy_sensor
+      entity_id: binary_sensor.bedroom_occupied
+      to: 'on'
+    # Camera motion detected
     - platform: state
       entity_id: binary_sensor.gramps_living_room_motion
       to: 'on'
     - platform: state
       entity_id: binary_sensor.gramps_conservatory_motion
       to: 'on'
-  condition:
-    - condition: template
-      value_template: "{{ trigger.to_state.state not in ['unavailable', 'unknown', ''] }}"
+  condition: []
   action:
     - service: input_datetime.set_datetime
       target:

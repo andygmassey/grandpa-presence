@@ -34,6 +34,41 @@
         datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
 
 # -----------------------------------------------------
+# TRACK SUSTAINED ACTIVITY
+# Cameras may stay 'on' for extended periods without new to:'on'
+# transitions. This updates dad_last_activity every 5 mins while
+# any sensor currently shows activity, so bed time detection and
+# no-activity alerts have an accurate last-activity timestamp.
+# -----------------------------------------------------
+- id: 'dad_track_sustained_activity'
+  alias: 'Dad - Track Sustained Activity'
+  mode: single
+  trigger:
+    - platform: time_pattern
+      minutes: "/5"
+  condition:
+    - condition: or
+      conditions:
+        - condition: state
+          entity_id: binary_sensor.gramps_living_room_motion
+          state: 'on'
+        - condition: state
+          entity_id: binary_sensor.gramps_conservatory_motion
+          state: 'on'
+        - condition: state
+          entity_id: binary_sensor.shower_room_occupied
+          state: 'on'
+        - condition: state
+          entity_id: binary_sensor.bedroom_occupied
+          state: 'on'
+  action:
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_last_activity
+      data:
+        datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+
+# -----------------------------------------------------
 # INITIALIZE SENSOR TIMESTAMPS ON STARTUP
 # Sets initial values when HA starts so dashboard shows reasonable data
 # -----------------------------------------------------

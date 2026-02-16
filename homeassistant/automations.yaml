@@ -123,6 +123,13 @@
     - condition: time
       after: '07:00:00'
       before: '23:00:00'
+    # Don't alert if any sensor currently shows activity
+    - condition: template
+      value_template: >
+        {{ states('binary_sensor.gramps_living_room_motion') != 'on'
+           and states('binary_sensor.gramps_conservatory_motion') != 'on'
+           and states('binary_sensor.shower_room_occupied') != 'on'
+           and states('binary_sensor.bedroom_occupied') != 'on' }}
   action:
     - service: notify.email_family
       data:
@@ -170,6 +177,13 @@
     - condition: time
       after: '23:00:00'
       before: '07:00:00'
+    # Don't alert if any sensor currently shows activity
+    - condition: template
+      value_template: >
+        {{ states('binary_sensor.gramps_living_room_motion') != 'on'
+           and states('binary_sensor.gramps_conservatory_motion') != 'on'
+           and states('binary_sensor.shower_room_occupied') != 'on'
+           and states('binary_sensor.bedroom_occupied') != 'on' }}
   action:
     - service: notify.email_family
       data:

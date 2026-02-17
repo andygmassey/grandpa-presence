@@ -165,6 +165,10 @@
            and states('binary_sensor.gramps_conservatory_motion') != 'on'
            and states('binary_sensor.shower_room_occupied') != 'on'
            and states('binary_sensor.bedroom_occupied') != 'on' }}
+    # Don't alert if bed time has been recorded (she's gone to bed for the night)
+    - condition: template
+      value_template: >
+        {{ states('input_datetime.dad_bed_time') in ['00:00:00', 'unknown', 'unavailable'] }}
   action:
     - service: notify.email_family
       data:
@@ -219,6 +223,12 @@
            and states('binary_sensor.gramps_conservatory_motion') != 'on'
            and states('binary_sensor.shower_room_occupied') != 'on'
            and states('binary_sensor.bedroom_occupied') != 'on' }}
+    # Don't alert if bed time recorded (normal sleep)
+    # Shower room falls caught by extended presence alert
+    # Morning check catches "didn't wake up"
+    - condition: template
+      value_template: >
+        {{ states('input_datetime.dad_bed_time') in ['00:00:00', 'unknown', 'unavailable'] }}
   action:
     - service: notify.email_family
       data:
@@ -913,6 +923,25 @@
         entity_id: counter.dad_bathroom_visits
     - delay:
         minutes: 5
+
+- id: 'dad_reset_daily_times'
+  alias: 'Dad - Reset Daily Bed/Wake Times'
+  mode: single
+  trigger:
+    # Reset after daily summary email (sent at 08:00)
+    - platform: time
+      at: '12:00:00'
+  action:
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_bed_time
+      data:
+        time: '00:00:00'
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_wake_time
+      data:
+        time: '00:00:00'
 
 - id: 'dad_bathroom_reset_daily'
   alias: 'Dad - Reset Bathroom Counter Daily'

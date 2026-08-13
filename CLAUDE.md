@@ -648,3 +648,70 @@ The dashboard's Grafana iframes pointed at `100.127.255.80`, an old Tailscale
 address for the Pi (now `100.99.134.78`), so all three charts were broken. The
 repo copy keeps the `YOUR_IP` placeholder for publishing; the Pi copy has the
 real address substituted at deploy time.
+
+---
+
+## HA Repairs: TWO OF THESE MUST NOT BE ACTIONED
+
+Home Assistant shows three repair issues. Two of them will break the system if
+you do what they ask. Investigated 2026-08-13 against HA 2026.7.1.
+
+### 1. "The InfluxDB YAML configuration is being removed" – DO NOT ACT
+
+The connection settings did migrate to a config entry, but the `include:` entity
+filter and the tags are **still read from `configuration.yaml` at every start**.
+Verified in this exact version's source on the Pi:
+
+```
+CONF_INCLUDE: influx_yaml.get(CONF_INCLUDE, default_filter_settings)
+```
+
+Delete the YAML block and the filter falls back to `default_filter_settings` -
+**every entity in HA starts being exported to InfluxDB**, which will bloat the
+database. Leave the block alone. Gran's project documented the same trap.
+
+Revisit only when a future HA version adds filter options to the config entry.
+
+### 2. "The SMTP YAML configuration is being removed" – DO NOT ACT
+
+There is already an `smtp` config entry (`email_family`), but it creates three
+**per-recipient notify entities**:
+
+```
+notify.email_family_alisonmassey_mac_com
+notify.email_family_emmaj_oneill_icloud_com
+notify.email_family_me_andymassey_com
+```
+
+Every automation calls `notify.email_family`, the legacy service that the YAML
+block provides. Removing the YAML breaks **every alert in the system**.
+
+Worse, migrating is not just a find-and-replace. The entity platform's method is
+`MailNotifyEntity.send_message(self, message, title)` - **no `data` parameter**.
+The legacy `MailNotificationService.send_message(self, message, **kwargs)`
+handles `ATTR_DATA` and calls `_build_html_msg`. Every email this system sends is
+HTML. Migrating today turns all of them into plain text.
+
+**This is a time bomb:** when HA finally removes YAML notify, the alerts stop.
+When that happens the options are (a) the smtp notify entity has gained HTML
+support by then, or (b) add a `script.notify_family` that fans out to the three
+entities and change every `service: notify.email_family` to call it, accepting
+plain text. Check this at every major HA upgrade.
+
+### 3. "Authentication expired for Occupancy Sensor B987" – safe to delete
+
+A dead `xiaomi_ble` config entry from 2026-01-03, seven months stale. **Nothing
+depends on it.** Every sensor the system actually uses comes from `xiaomi_miot`
+(cloud) - confirmed in the entity registry. The only entity this entry ever
+created is `sensor.occupancy_sensor_b987_signal_strength`, which is
+`disabled_by: integration`.
+
+Delete the entry in the UI to clear the badge (Settings > Devices & Services >
+Xiaomi BLE > delete).
+
+**Do not bother re-authenticating it as things stand.** Local BLE would be a real
+win - it bypasses the Xiaomi cloud entirely, so no 11-minute dropouts and no
+recurring 2FA expiry - but the Pi cannot hear the sensor: a 15-second BLE scan
+found 10 devices and the sensor's MAC (`B4:89:31:66:B9:87`) was not among them.
+It would need a Bluetooth proxy (e.g. an ESPHome device) near the shower room
+first. Worth considering if the cloud auth expiry becomes annoying again.

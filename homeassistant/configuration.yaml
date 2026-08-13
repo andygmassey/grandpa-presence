@@ -29,15 +29,16 @@ logger:
     custom_components.xiaomi_gateway3: warning
     custom_components.xiaomi_miot: warning
 
-# InfluxDB for presence data tracking
+# InfluxDB for presence data tracking.
+# v1.8.1: connection + auth keys removed here. HA imported them into a config
+# entry (Settings > Devices & Services > InfluxDB), and YAML connection config
+# stops working in HA 2026.9.0. The include filter and tags below STILL come from
+# YAML - the repair dialog itself says include/exclude/tags remain in YAML - so
+# this block MUST stay. Do not delete the whole thing or every entity in HA gets
+# exported to InfluxDB. The token now lives only in the config entry; the
+# influxdb_token secret is retained in secrets.yaml in case the entry is ever
+# recreated.
 influxdb:
-  api_version: 2
-  host: localhost
-  port: 8086
-  ssl: false
-  token: !secret influxdb_token
-  organization: dad
-  bucket: homeassistant
   tags:
     source: dad_presence
   tags_attributes:

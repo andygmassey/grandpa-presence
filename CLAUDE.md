@@ -651,26 +651,35 @@ real address substituted at deploy time.
 
 ---
 
-## HA Repairs: TWO OF THESE MUST NOT BE ACTIONED
+## HA Repairs
 
-Home Assistant shows three repair issues. Two of them will break the system if
-you do what they ask. Investigated 2026-08-13 against HA 2026.7.1.
+Three repair issues, investigated 2026-08-13 against HA 2026.7.1. One is fixed
+properly, one must be Ignored (not actioned), one is a safe delete. Details each.
 
-### 1. "The InfluxDB YAML configuration is being removed" – DO NOT ACT
+### 1. "The InfluxDB YAML configuration is being removed" – FIXED in v1.8.1
 
-The connection settings did migrate to a config entry, but the `include:` entity
-filter and the tags are **still read from `configuration.yaml` at every start**.
-Verified in this exact version's source on the Pi:
+Resolved properly on 2026-08-13. The nuance the repair dialog spells out (and
+that an over-cautious first read here missed): only the **connection and auth
+keys** need to go - `include`, `exclude`, and `tags` **stay in YAML**. The
+connection was already auto-imported into a config entry
+(Settings > Devices & Services > InfluxDB, `source: import`, holds url + token +
+org + bucket + api_version).
 
-```
-CONF_INCLUDE: influx_yaml.get(CONF_INCLUDE, default_filter_settings)
-```
+What was done: removed `api_version, host, port, ssl, token, organization,
+bucket` from the `influxdb:` block, leaving `tags`, `tags_attributes`,
+`include`. Verified after restart that (a) data still flows to InfluxDB and (b)
+the include filter still limits export to the ~14 listed entities, NOT every
+entity in HA. The integration only raises the repair when a CONNECTION-schema
+key is present in YAML (source: `influxdb/__init__.py`, checks
+`config.keys() & COMPONENT_CONFIG_SCHEMA_CONNECTION`), so it will not re-raise.
 
-Delete the YAML block and the filter falls back to `default_filter_settings` -
-**every entity in HA starts being exported to InfluxDB**, which will bloat the
-database. Leave the block alone. Gran's project documented the same trap.
+**Still do NOT delete the whole `influxdb:` block** - without `include:` the
+filter falls back to `default_filter_settings` and every entity in HA gets
+exported. The block must remain, just without the connection keys.
 
-Revisit only when a future HA version adds filter options to the config entry.
+The stale July 8 issue may linger in the badge until dismissed once; it will not
+come back. The `influxdb_token` secret is kept in secrets.yaml in case the config
+entry ever needs recreating. Apply the same change to Gran's config.
 
 ### 2. "The SMTP YAML configuration is being removed" – DO NOT ACT
 

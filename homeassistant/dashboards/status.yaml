@@ -62,51 +62,47 @@ views:
       # ── Sleep & Rest ──
       # v1.8: settled/up replace bed/wake as the primary pair. Dad sleeps in his
       # chair, so these are location-agnostic; where he slept is reported
-      # separately rather than assumed.
-      - type: entities
+      # separately rather than assumed. Rendered as read-only status (markdown)
+      # rather than an entities card, whose input_* rows show edit spinners.
+      - type: markdown
         title: Sleep & Rest
-        show_header_toggle: false
-        entities:
-          - entity: input_select.dad_sleep_location
-            name: Slept in
-            icon: mdi:sleep
-          - entity: input_datetime.dad_settled_time
-            name: Settled for the evening
-            icon: mdi:bed-clock
-          - entity: input_datetime.dad_up_time
-            name: Up for the day
-            icon: mdi:weather-sunset-up
-          - entity: input_datetime.dad_avg_up_time
-            name: Usual time up
-            icon: mdi:chart-line
-          - entity: input_number.dad_chair_nights
-            name: Consecutive nights in the chair
-            icon: mdi:seat-recline-normal
-          - entity: counter.dad_night_disturbances
-            name: Night trips to the shower room
-            icon: mdi:weather-night
-          - type: divider
-          - entity: binary_sensor.dad_quiescent
-            name: Settled right now
-            icon: mdi:sleep
-          - entity: sensor.dad_activity_30m
-            name: Movement in the last 30 min (hrs)
-            icon: mdi:run
+        content: |
+          {% set unset = ['unknown', 'unavailable', '', '00:00:00'] %}
+          {% set loc = states('input_select.dad_sleep_location') %}
+          {% set settled = states('input_datetime.dad_settled_time') %}
+          {% set up = states('input_datetime.dad_up_time') %}
+          {% set avg = states('input_datetime.dad_avg_up_time') %}
+          {% set est = ' _(est.)_' if loc == 'chair' else '' %}
+          {% set nights = states('input_number.dad_chair_nights') | int(0) %}
+
+          | Last night | |
+          |------|------|
+          | **Slept in** | {% if loc == 'bed' %}🛏️ His bed{% elif loc == 'chair' %}🪑 The chair{% if nights > 0 %} – {{ nights }} night{{ 's' if nights != 1 }} running{% endif %}{% else %}Not established{% endif %} |
+          | **Settled for the evening** | {{ settled[:5] + est if settled not in unset else 'Not detected' }} |
+          | **Up for the day** | {{ up[:5] + est if up not in unset else 'Not up yet' }} |
+          | **Usual time up** | {{ avg[:5] if avg not in unset else 'Still learning' }} |
+          | **Night shower trips** | {{ states('counter.dad_night_disturbances') }} |
+          | **Settled right now** | {{ '😴 Yes' if states('binary_sensor.dad_quiescent') == 'on' else 'No – active' }} |
+          | **Movement, last 30 min** | {{ (states('sensor.dad_activity_30m') | float(0) * 60) | round | int }} min |
+          {% if loc == 'chair' %}
+
+          _Settled and up times are estimated from movement, not measured – expect them within about an hour._
+          {% endif %}
 
       # ── The bed, on the nights he uses it ──
-      - type: entities
-        title: Bedroom (when used)
-        show_header_toggle: false
-        entities:
-          - entity: input_datetime.dad_bed_time
-            name: Got into bed
-            icon: mdi:bed
-          - entity: input_datetime.dad_wake_time
-            name: Left the bed
-            icon: mdi:bed-empty
-          - entity: input_datetime.dad_bedroom_entry_time
-            name: Last in the bedroom at all
-            icon: mdi:door-open
+      - type: markdown
+        title: Bedroom (nights he uses it)
+        content: |
+          {% set unset = ['unknown', 'unavailable', '', '00:00:00'] %}
+          {% set bed = states('input_datetime.dad_bed_time') %}
+          {% set wake = states('input_datetime.dad_wake_time') %}
+          {% set entry = states('input_datetime.dad_bedroom_entry_time') %}
+
+          | | |
+          |------|------|
+          | **Got into bed** | {{ bed[:5] if bed not in unset else 'Not last night' }} |
+          | **Left the bed** | {{ wake[:5] if wake not in unset else '–' }} |
+          | **Last in the bedroom** | {{ as_timestamp(entry) | timestamp_custom('%-d %b, %H:%M') if entry not in ['unknown','unavailable',''] else 'No data' }} |
 
       # ── Camera Feeds ──
       - type: horizontal-stack
@@ -121,6 +117,46 @@ views:
             camera_image: camera.gramps_conservatory_fluent
             camera_view: live
             entities: []
+          - type: picture-glance
+            title: Kitchen
+            camera_image: camera.gramps_kitchen_fluent
+            camera_view: live
+            entities: []
+
+      # ── Where Dad's been (native HA history, replaces the empty Grafana embeds) ──
+      # Grafana has no dashboards provisioned, so the old iframes 404'd. These read
+      # straight from the recorder (~10 days retained) and need nothing external.
+      - type: history-graph
+        title: Where Dad's been (last 7 days)
+        hours_to_show: 168
+        refresh_interval: 0
+        entities:
+          - entity: binary_sensor.living_room_occupied
+            name: Living Room
+          - entity: binary_sensor.conservatory_occupied
+            name: Conservatory
+          - entity: binary_sensor.kitchen_occupied
+            name: Kitchen
+          - entity: binary_sensor.shower_room_occupied
+            name: Shower Room
+          - entity: binary_sensor.bedroom_occupied
+            name: Bedroom
+
+      - type: history-graph
+        title: Settled overnight (last 7 days)
+        hours_to_show: 168
+        refresh_interval: 0
+        entities:
+          - entity: binary_sensor.dad_quiescent
+            name: Settled
+
+      - type: history-graph
+        title: Movement level (last 24 hours)
+        hours_to_show: 24
+        refresh_interval: 0
+        entities:
+          - entity: sensor.dad_activity_30m
+            name: Movement (30-min total, hrs)
 
       # ── System Health ──
       - type: entities
@@ -157,33 +193,15 @@ views:
                 name: Shower Room Sensor
                 icon: mdi:battery
           - type: entities
-            title: Monitoring Settings
+            title: Alert Settings
             show_header_toggle: false
             entities:
               - entity: input_boolean.dad_monitoring_enabled
-                name: Monitoring Enabled
+                name: Monitoring
                 icon: mdi:shield-home
               - entity: input_number.daytime_alert_hours
-                name: Daytime Alert Threshold
+                name: Daytime (hrs)
               - entity: input_number.nighttime_alert_hours
-                name: Nighttime Alert Threshold
+                name: Overnight (hrs)
               - entity: input_number.dad_quiescence_minutes
-                name: Settled Threshold
-
-      # ── Grafana Charts ──
-      # NOTE: Lovelace YAML does NOT support !secret - URLs must be inline
-      # Replace YOUR_IP with your Grafana host (e.g. Tailscale IP or localhost)
-      - type: iframe
-        title: Today vs Normal Pattern
-        url: http://YOUR_IP:3000/d-solo/dad-presence/dad-activity-patterns?orgId=1&panelId=1&kiosk&theme=dark
-        aspect_ratio: 50%
-
-      - type: iframe
-        title: Activity by Room (7 Days)
-        url: http://YOUR_IP:3000/d-solo/dad-presence/dad-activity-patterns?orgId=1&panelId=2&kiosk&theme=dark
-        aspect_ratio: 50%
-
-      - type: iframe
-        title: Wake and Sleep Times
-        url: http://YOUR_IP:3000/d-solo/dad-presence/dad-activity-patterns?orgId=1&panelId=3&kiosk&theme=dark
-        aspect_ratio: 50%
+                name: Settled (min/30)

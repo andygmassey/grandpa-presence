@@ -475,3 +475,176 @@ condition:
 Now checks every hour and will retry restart every 4 hours while offline.
 
 **Note:** Cannot auto-fix expired Xiaomi authentication - requires manual 2FA re-authentication via HA UI.
+
+### 2026-03-14: Xiaomi Miot Update v1.1.2 → v1.1.4
+
+**Problem:**
+Recurring Xiaomi cloud auth expiry every 1-2 weeks requiring manual 2FA re-verification.
+
+**Fix:**
+Updated Xiaomi Miot Auto from v1.1.2 to v1.1.4. Key fixes in this update:
+- v1.1.3: "fix token retrieval issue" (#2795)
+- v1.1.4: "fix get device token" (#2798)
+
+Re-authenticated and restarted HA. Sensors came back online cleanly with no errors.
+
+**Expected improvement:** Token fixes should reduce or eliminate the frequent auth expiry cycle.
+
+### 2026-08-13: Chair-Era Rebuild - Settled/Up Replaces Bed/Wake (v1.8)
+
+**Trigger:** Dad has taken to sleeping in his living room armchair rather than
+going to bed, and the daily summary was reporting Bed Time 00:00:00 / Wake Time
+00:00:00.
+
+#### What the investigation actually found
+
+The chair was not the cause. Bed-based tracking had never worked:
+
+- **100 days of InfluxDB history: the bedroom sensor has NEVER recorded presence
+  between 20:00 and 08:00.** `binary_sensor.bedroom_occupied` changed state 31
+  times in 100 days. Every presence burst falls between 09:46 and 13:39 local
+  and lasts 1-5 minutes - someone walking in to make the bed.
+- In the 10-day recorder window the raw bedroom sensor reported `has one` **3
+  times**, against 1,013 `no one`. The shower room sensor, same model, reported
+  `has one` **222 times** - so the hardware and cloud path are fine. The bedroom
+  unit either cannot see the bed or cannot hold a still person lying down.
+  **Repeat Gran's placement test (lie still for 5 minutes, sensor must hold
+  presence) on the next visit before trusting it again.**
+- `dad_detect_bed_time` required 10 unbroken minutes of bedroom occupancy, which
+  has never happened, so `dad_bed_time` had sat at 00:00:00 throughout and
+  `dad_avg_wake_time` was frozen at a stale 08:37.
+- **Three alerts were silently dead.** Late Wake required `bedroom_occupied` to
+  be on. Morning Check required no activity at all since midnight, impossible
+  with him in the living room all night. The "he's in bed" suppression on both
+  no-activity alerts keyed off a bed time that was never recorded.
+- **Thresholds were far too loose.** Longest real gap between ANY sensor event
+  over 10 days: 88 min daytime, 169 min overnight - against alert thresholds of
+  4h and 12h.
+- **Xiaomi dropouts:** both sensors blink `unavailable` for 1-2s about every 11
+  minutes (2,020 dropouts each per 10 days, 8.3/hour). Dad's templates lacked
+  Gran's v1.8.4 sticky hold, so each blink was a false off/on pair.
+- **3-10 shower room trips every night between 23:00 and 05:00**, without
+  exception. Inflated by the dropout double-counting, but the pattern is real.
+
+#### The new model
+
+"Bed time / wake time" is replaced by **settled / up for the day**, which is
+location-agnostic, plus `input_select.dad_sleep_location` (bed / chair /
+unclear) recording where. Both have two detection paths:
+
+| Path | Rule | Quality |
+|------|------|---------|
+| Bedroom (preferred) | occupied 30 min continuous, 20:00-03:00 / empty 20 min continuous, 05:00-12:00 | Measurement |
+| Chair (fallback) | 30-min rolling movement below/above threshold for 30 min | Estimate |
+
+The chair path rests on `sensor.dad_activity_30m`, a rolling history_stats total
+over `binary_sensor.dad_activity_raw`, and `binary_sensor.dad_quiescent`
+(activity below `input_number.dad_quiescence_minutes`).
+
+**Bedroom occupancy is deliberately NOT an activity source** - it is a location
+signal. An mmWave sensor holds presence while he lies still, so counting it as
+activity would read a night in bed as 24h of continuous activity. Both
+no-activity alerts suppress on bedroom occupancy directly instead. Same
+separation as Gran v1.8.2.
+
+#### Parameters were backtested, not guessed
+
+`scripts/backtest_sleep.py` replays the logic over recorder history. Findings:
+
+- A tight quiescence threshold (2 activity-min per 30, which the overnight duty
+  cycle suggested on paper) found a settled period on only **3 nights out of
+  10** - he shifts in the chair, and person detection pulses, often enough to
+  break the run. **10 min per 30 finds one on 9 nights out of 10**, between
+  20:14 and 00:29, with up times of 07:25-08:46.
+- The backtest also caught a **trigger bug**: a state trigger with `for:` fires
+  exactly once, and if the time condition rejects it at that moment it never
+  fires again. A quiet run starting at 02:00 was being recorded as an up time of
+  02:04. Both chair automations now carry a `/15` time_pattern safety net plus a
+  condition that the run itself started inside the window. (Same class of bug as
+  v1.6.1 and Gran v1.9.1.)
+
+**Honest limitation:** sitting still watching television and sleeping in the
+same chair are identical to a camera. The chair path detects "settled for the
+evening", not sleep onset, and is labelled `(estimated)` everywhere it appears.
+The morning figure is the more trustworthy of the two. **A presence sensor aimed
+at the chair is the proper fix** - same Xiaomi model as the others, so no code
+changes needed beyond pointing a template at it.
+
+#### Alert changes (all thresholds evidence-backed)
+
+| Alert | Was | Now | Basis |
+|-------|-----|-----|-------|
+| Daytime no activity | 4 hr, 07:00-23:00 | **2 hr**, 07:00-22:00 | Longest real daytime gap 88 min, plus headroom |
+| Nighttime no activity | 12 hr, 23:00-07:00 | **3.5 hr**, 22:00-07:00 | Longest real overnight gap 169 min |
+| Morning check | No activity since midnight | **No shower room visit since 04:00** | Every day on record has one by 06:29; zero false alarms backtested |
+| Late wake | Required bedroom occupied (dead) | **Late Rise** - 45 min past avg up time, still settled | Works from the chair |
+
+The nighttime alert deliberately does **not** stand down once he has settled -
+for a chair sleeper, "no movement anywhere" is the only thing separating
+sleeping from collapsed.
+
+#### Other fixes ported from Gran
+
+- Sticky occupancy templates that hold through cloud dropouts (v1.8.4)
+- AI person detection as an activity source (v1.8.3)
+- Composite `*_occupied` room sensors, motion OR person with a 10-min hold (v1.9)
+- `_prev` helpers so the 08:00 email is not reading values that reset at noon,
+  and bathroom count parked before the midnight reset (v1.9)
+- Camera offline alert - there was none (v1.9)
+- Per-room history_stats defined in YAML so they cannot silently go missing (v1.9)
+- Bathroom counter and the extended-presence alert now watch the sticky sensor.
+  The extended-presence alert previously waited for 30 unbroken minutes on a raw
+  template that blinks every 11 minutes, so it could almost never fire.
+
+#### New entities
+
+| Entity | Purpose |
+|--------|---------|
+| `input_datetime.dad_settled_time` / `_prev` | Settled for the night |
+| `input_datetime.dad_up_time` / `_prev` | Up for the day |
+| `input_datetime.dad_avg_up_time` | Rolling average, replaces `dad_avg_wake_time` |
+| `input_select.dad_sleep_location` | bed / chair / unclear |
+| `input_number.dad_chair_nights` | Consecutive nights not in the bed |
+| `input_number.dad_quiescence_minutes` | Settled threshold (default 10) |
+| `input_number.dad_bathroom_visits_yesterday` | Parked before midnight reset |
+| `input_number.dad_night_disturbances_yesterday` | Parked before noon reset |
+| `counter.dad_night_disturbances` | Shower trips 22:00-07:00 |
+| `binary_sensor.dad_activity_raw` | Any movement, no hold - history_stats input |
+| `binary_sensor.dad_quiescent` | Below the settled threshold |
+| `binary_sensor.living_room_occupied` / `conservatory_occupied` / `kitchen_occupied` | Motion OR person, 10-min hold |
+| `sensor.dad_activity_30m` | Rolling 30-min activity total (hours) |
+| `sensor.*_time_yesterday` | Per-room hours |
+| `input_datetime.dad_camera_alert_sent` | Camera alert rate limit |
+
+`dad_detect_bed_time` was removed, superseded by `dad_detect_settled_bedroom`.
+`dad_bed_time` / `dad_wake_time` are kept and still written by the bedroom path,
+so a return to the bed shows up in the history.
+
+#### Note on `initial:`
+
+`initial:` is deliberately KEPT on the two alert thresholds and the quiescence
+threshold, so they are pinned in version control rather than left to whatever
+was last clicked in the UI. **Changing them in the dashboard will not survive a
+restart - change them here.** (Gran removed `initial:` for the opposite reason
+in v1.8.3; the difference is that these are the primary safety net now.)
+
+#### Kitchen camera - NOT yet added
+
+A third Reolink is at **192.168.1.114** (MAC `ec:71:db:f8:0b:37`). It pings, and
+port 9000 (Baichuan) is open, but **80, 443 and 554 are all closed** and it
+rejects the password the other two cameras use. So: HTTP/HTTPS/RTSP are disabled
+in its settings and it has its own password.
+
+To finish: in the Reolink app enable HTTPS and RTSP (Settings > Network >
+Advanced > Port Settings), then add it in HA (Settings > Devices & Services >
+Add Integration > Reolink, host 192.168.1.114). Name it **Gramps Kitchen** so the
+entities land as `binary_sensor.gramps_kitchen_motion` /
+`binary_sensor.gramps_kitchen_person` - all the config already references those
+and is inert until they exist.
+
+#### Also fixed
+
+The dashboard's Grafana iframes pointed at `100.127.255.80`, an old Tailscale
+address for the Pi (now `100.99.134.78`), so all three charts were broken. The
+repo copy keeps the `YOUR_IP` placeholder for publishing; the Pi copy has the
+real address substituted at deploy time.

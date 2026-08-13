@@ -5,6 +5,15 @@
 # -----------------------------------------------------
 # TRACK LAST ACTIVITY
 # -----------------------------------------------------
+# v1.8: AI person detection added as an activity source. Motion alone badly
+# under-reports a man sitting still in a chair - it fires in short bursts while
+# he is plainly there. This is the change that closed the same blind spot at
+# Gran's (v1.8.3).
+#
+# Bedroom presence was REMOVED as an activity source. It is a location signal,
+# not a movement one - see the note on binary_sensor.dad_activity_raw. The two
+# no-activity alerts suppress on bedroom occupancy directly instead, so a night
+# in bed still cannot raise a false alarm.
 - id: 'dad_track_last_activity'
   alias: 'Dad - Track Last Activity'
   description: 'Records timestamp whenever actual presence/motion is detected'
@@ -14,16 +23,25 @@
     - platform: state
       entity_id: binary_sensor.shower_room_occupied
       to: 'on'
-    # Bedroom presence detected
-    - platform: state
-      entity_id: binary_sensor.bedroom_occupied
-      to: 'on'
     # Camera motion detected
     - platform: state
       entity_id: binary_sensor.gramps_living_room_motion
       to: 'on'
     - platform: state
       entity_id: binary_sensor.gramps_conservatory_motion
+      to: 'on'
+    - platform: state
+      entity_id: binary_sensor.gramps_kitchen_motion
+      to: 'on'
+    # Camera AI person detection
+    - platform: state
+      entity_id: binary_sensor.gramps_living_room_person
+      to: 'on'
+    - platform: state
+      entity_id: binary_sensor.gramps_conservatory_person
+      to: 'on'
+    - platform: state
+      entity_id: binary_sensor.gramps_kitchen_person
       to: 'on'
   condition: []
   action:
@@ -56,10 +74,19 @@
           entity_id: binary_sensor.gramps_conservatory_motion
           state: 'on'
         - condition: state
-          entity_id: binary_sensor.shower_room_occupied
+          entity_id: binary_sensor.gramps_kitchen_motion
           state: 'on'
         - condition: state
-          entity_id: binary_sensor.bedroom_occupied
+          entity_id: binary_sensor.gramps_living_room_person
+          state: 'on'
+        - condition: state
+          entity_id: binary_sensor.gramps_conservatory_person
+          state: 'on'
+        - condition: state
+          entity_id: binary_sensor.gramps_kitchen_person
+          state: 'on'
+        - condition: state
+          entity_id: binary_sensor.shower_room_occupied
           state: 'on'
   action:
     - service: input_datetime.set_datetime
@@ -155,20 +182,34 @@
     - condition: state
       entity_id: input_boolean.xiaomi_cloud_available
       state: 'on'
+    # v1.8: window now ends at 22:00 to match the nighttime alert's new start.
     - condition: time
       after: '07:00:00'
-      before: '23:00:00'
-    # Don't alert if any sensor currently shows activity
+      before: '22:00:00'
+    # Don't alert if any sensor currently shows activity.
+    # v1.8: person detection included - it is often the only thing that sees him
+    # while he is sitting still.
     - condition: template
       value_template: >
         {{ states('binary_sensor.gramps_living_room_motion') != 'on'
+           and states('binary_sensor.gramps_living_room_person') != 'on'
            and states('binary_sensor.gramps_conservatory_motion') != 'on'
-           and states('binary_sensor.shower_room_occupied') != 'on'
-           and states('binary_sensor.bedroom_occupied') != 'on' }}
-    # Don't alert if bed time has been recorded (she's gone to bed for the night)
+           and states('binary_sensor.gramps_conservatory_person') != 'on'
+           and states('binary_sensor.gramps_kitchen_motion') != 'on'
+           and states('binary_sensor.gramps_kitchen_person') != 'on'
+           and states('binary_sensor.shower_room_occupied') != 'on' }}
+    # Don't alert if he is visibly in bed - a daytime nap is not an emergency.
+    # (Gran v1.8.2 added this after four nap false alarms in one day.)
+    - condition: state
+      entity_id: binary_sensor.bedroom_occupied
+      state: 'off'
+    # Don't alert once he has settled for the night.
+    # v1.8: was keyed to dad_bed_time, which has never once been recorded, so
+    # this suppression has never actually applied. Settled time is set by
+    # whichever detection path fires, chair or bed.
     - condition: template
       value_template: >
-        {{ states('input_datetime.dad_bed_time') in ['00:00:00', 'unknown', 'unavailable'] }}
+        {{ states('input_datetime.dad_settled_time') in ['00:00:00', 'unknown', 'unavailable'] }}
   action:
     - service: notify.email_family
       data:
@@ -214,21 +255,29 @@
       entity_id: input_boolean.xiaomi_cloud_available
       state: 'on'
     - condition: time
-      after: '23:00:00'
+      after: '22:00:00'
       before: '07:00:00'
     # Don't alert if any sensor currently shows activity
     - condition: template
       value_template: >
         {{ states('binary_sensor.gramps_living_room_motion') != 'on'
+           and states('binary_sensor.gramps_living_room_person') != 'on'
            and states('binary_sensor.gramps_conservatory_motion') != 'on'
-           and states('binary_sensor.shower_room_occupied') != 'on'
-           and states('binary_sensor.bedroom_occupied') != 'on' }}
-    # Don't alert if bed time recorded (normal sleep)
-    # Shower room falls caught by extended presence alert
-    # Morning check catches "didn't wake up"
-    - condition: template
-      value_template: >
-        {{ states('input_datetime.dad_bed_time') in ['00:00:00', 'unknown', 'unavailable'] }}
+           and states('binary_sensor.gramps_conservatory_person') != 'on'
+           and states('binary_sensor.gramps_kitchen_motion') != 'on'
+           and states('binary_sensor.gramps_kitchen_person') != 'on'
+           and states('binary_sensor.shower_room_occupied') != 'on' }}
+    # v1.8: THIS alert deliberately does NOT stand down once he has settled.
+    # For a man asleep in his chair, "no movement anywhere" is the only signal
+    # that separates sleeping from collapsed, so suppressing it for the night
+    # would remove the one overnight safety net there is. The threshold (3.5h)
+    # is set above the worst real gap ever recorded (2h49m over 10 nights).
+    #
+    # The exception is a night genuinely spent in bed, where the mmWave sensor
+    # holds presence and can answer the question directly.
+    - condition: state
+      entity_id: binary_sensor.bedroom_occupied
+      state: 'off'
   action:
     - service: notify.email_family
       data:
@@ -242,8 +291,17 @@
             <p><em>This could be normal (sleeping), but please check if you're concerned.</em></p>
 
 # -----------------------------------------------------
-# MORNING CHECK - Alert if no activity by 8am
-# Dad typically wakes 6-7am, so 8am is late
+# MORNING CHECK - Alert if the shower room has not been used by 8am
+#
+# v1.8: rewritten. The old test was "no activity at all since midnight", which
+# a man sleeping in the living room can never satisfy - the camera sees him all
+# night, so this alert quietly stopped being able to fire. It now watches the
+# single most reliable signal in the house instead.
+#
+# Every day in the recorder's 10-day window has a shower room visit between
+# 04:02 and 06:29, without exception, so "nothing since 04:00" by 08:00 is both
+# rare and meaningful: it says he has not got up and has not been to the loo.
+# Backtested against 10 days of history: zero false alarms.
 # -----------------------------------------------------
 - id: 'dad_morning_check'
   alias: 'Dad - Morning Activity Check'
@@ -255,22 +313,38 @@
     - condition: state
       entity_id: input_boolean.dad_monitoring_enabled
       state: 'on'
-    # Don't alert if Xiaomi cloud is offline
+    # Don't alert if Xiaomi cloud is offline - the shower room sensor is the
+    # thing being tested, so if it cannot report we know nothing either way.
     - condition: state
       entity_id: input_boolean.xiaomi_cloud_available
       state: 'on'
     - condition: template
-      value_template: "{{ as_timestamp(states('input_datetime.dad_last_activity')) < as_timestamp(today_at('00:00')) }}"
+      value_template: >
+        {{ states('sensor.shower_room_sensor_stale') | lower != 'true' }}
+    # No shower room visit since 04:00 this morning
+    - condition: template
+      value_template: >
+        {% set s = states.binary_sensor.shower_room_occupied %}
+        {{ s is not none and as_local(s.last_changed) < today_at('04:00') }}
   action:
     - service: notify.email_family
       data:
-        title: "URGENT - Dad No Morning Activity"
-        message: "Dad has not been detected this morning"
+        title: "URGENT - Dad Not Up This Morning"
+        message: "No shower room visit detected since 4am"
         data:
           html: >
-            <h2 style="color: #d9534f;">🚨 URGENT - No Morning Activity</h2>
-            <p style="font-size: 18px;">Dad has <strong>NOT been detected by any sensor this morning</strong>.</p>
-            <p><strong>Last Activity:</strong> {{ as_timestamp(states('input_datetime.dad_last_activity')) | timestamp_custom('%A %d %B at %I:%M %p') }}</p>
+            <h2 style="color: #d9534f;">🚨 URGENT - No Sign Of Dad This Morning</h2>
+            <p style="font-size: 18px;">The shower room has <strong>not been used since 4am</strong>. On every day on record he has been in there by 6:30am at the latest.</p>
+            <table style="border-collapse: collapse; margin: 20px 0;">
+              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Shower room last used</strong></td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ as_local(states.binary_sensor.shower_room_occupied.last_changed).strftime('%A %d %B at %I:%M %p') }}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Last movement anywhere</strong></td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ as_timestamp(states('input_datetime.dad_last_activity')) | timestamp_custom('%A %d %B at %I:%M %p') }}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">📺 Living Room</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Someone there' if states('binary_sensor.living_room_occupied') == 'on' else 'Clear' }}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">🛏️ Bedroom</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Presence' if states('binary_sensor.bedroom_occupied') == 'on' else 'Empty' }}</td></tr>
+            </table>
             <p style="color: #d9534f; font-size: 18px; font-weight: bold;">Please check on him immediately.</p>
 
 # -----------------------------------------------------
@@ -294,36 +368,89 @@
         message: "Daily activity report"
         data:
           html: >
-            {% set bed_time = states('input_datetime.dad_bed_time') %}
-            {% set wake_time = states('input_datetime.dad_wake_time') %}
-            {% set avg_wake = states('input_datetime.dad_avg_wake_time') %}
+            {# v1.8: rebuilt around settled/up rather than bed/wake.
+               The reset runs at noon, so at 08:00 the LIVE values are last
+               night's settle and this morning's rise - those are preferred. The
+               _prev helpers are the fallback for the case that prompted them:
+               Dad often isn't up by 08:00, so the live up time is still the
+               midnight default and the email would otherwise print 00:00:00.
+               Every figure says what it is rather than showing a bare zero. #}
+            {% set unset = ['unknown', 'unavailable', '', '00:00:00'] %}
+            {% set settled = states('input_datetime.dad_settled_time') %}
+            {% set up = states('input_datetime.dad_up_time') %}
+            {% set up_is_prev = up in unset %}
+            {% set settled_is_prev = settled in unset %}
+            {% set settled = states('input_datetime.dad_settled_time_prev') if settled_is_prev else settled %}
+            {% set up = states('input_datetime.dad_up_time_prev') if up_is_prev else up %}
+            {% set avg_up = states('input_datetime.dad_avg_up_time') %}
+            {% set loc = states('input_select.dad_sleep_location') %}
+            {% set chair_nights = states('input_number.dad_chair_nights') | int(0) %}
+            {% set settled_hrs = 0 %}
+            {% if settled not in unset and up not in unset and not up_is_prev and not settled_is_prev %}
+              {% set s_m = settled.split(':')[0]|int * 60 + settled.split(':')[1]|int %}
+              {% set u_m = up.split(':')[0]|int * 60 + up.split(':')[1]|int %}
+              {% set settled_hrs = ((u_m - s_m) if u_m > s_m else (u_m + 1440 - s_m)) / 60 %}
+            {% endif %}
             <h2 style="color: #5cb85c;">📊 Dad's Daily Summary</h2>
             <p><strong>{{ now().strftime('%A %d %B %Y') }}</strong></p>
 
-            <h3>🛏️ Sleep Pattern</h3>
+            <h3>🌙 Last Night</h3>
             <table style="border-collapse: collapse; margin: 10px 0;">
-              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Bed Time</strong></td>
-                  <td style="padding: 8px; border: 1px solid #ddd;">{{ bed_time if bed_time != 'unknown' else 'Not detected' }}</td></tr>
-              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Wake Time</strong></td>
-                  <td style="padding: 8px; border: 1px solid #ddd;">{{ wake_time if wake_time != 'unknown' else 'Not detected' }}</td></tr>
-              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Avg Wake Time</strong></td>
-                  <td style="padding: 8px; border: 1px solid #ddd;">{{ avg_wake if avg_wake != 'unknown' else 'Calculating...' }}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Settled for the evening</strong></td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ settled[:5] if settled not in unset else 'Not detected' }}{% if settled_is_prev and settled not in unset %} <span style="color: #888;">(night before)</span>{% elif loc == 'chair' and settled not in unset %} <span style="color: #888;">(estimated)</span>{% endif %}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Up for the day</strong></td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ up[:5] if up not in unset else 'Not up yet' }}{% if up_is_prev and up not in unset %} <span style="color: #888;">(yesterday &mdash; not up yet today)</span>{% elif loc == 'chair' and up not in unset %} <span style="color: #888;">(estimated)</span>{% endif %}</td></tr>
+              {% if settled_hrs > 0 %}
+              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Settled for</strong></td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ settled_hrs | round(1) }} hrs</td></tr>
+              {% endif %}
+              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Slept in</strong></td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">
+                    {%- if loc == 'bed' %}🛏️ His bed
+                    {%- elif loc == 'chair' %}🪑 The chair{% if chair_nights > 0 %} &mdash; {{ chair_nights }} night{{ 's' if chair_nights != 1 }} running{% endif %}
+                    {%- else %}Not established{% endif %}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Usual time up</strong></td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ avg_up[:5] if avg_up not in unset else 'Still learning' }}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Night disturbances</strong></td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ states('counter.dad_night_disturbances') }} trip(s) to the shower room, 10pm&ndash;7am</td></tr>
             </table>
+            {% if loc == 'chair' %}
+            <p style="color: #888; font-size: 13px;">These times are estimated from how much he is moving, not measured directly. Sitting quietly and sleeping look the same to a camera, so "settled" means the evening went quiet rather than the moment he dropped off. A presence sensor at the chair would measure it properly.</p>
+            {% endif %}
 
-            <h3>📍 Current Status</h3>
+            <h3>📍 Right Now</h3>
             <table style="border-collapse: collapse; margin: 10px 0;">
               <tr><td style="padding: 8px; border: 1px solid #ddd;">🛏️ Bedroom</td>
-                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Presence' if 'has' in states('sensor.xiaomi_03_85df_occupancy_sensor')|lower else 'Empty' }}</td></tr>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Presence' if states('binary_sensor.bedroom_occupied') == 'on' else 'Empty' }}</td></tr>
               <tr><td style="padding: 8px; border: 1px solid #ddd;">🚿 Shower Room</td>
-                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Presence' if 'has' in states('sensor.xiaomi_03_b987_occupancy_sensor')|lower else 'Empty' }}</td></tr>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Presence' if states('binary_sensor.shower_room_occupied') == 'on' else 'Empty' }}</td></tr>
               <tr><td style="padding: 8px; border: 1px solid #ddd;">📺 Living Room</td>
-                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Motion' if states('binary_sensor.gramps_living_room_motion') == 'on' else 'Clear' }}</td></tr>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Someone there' if states('binary_sensor.living_room_occupied') == 'on' else 'Clear' }}</td></tr>
               <tr><td style="padding: 8px; border: 1px solid #ddd;">🌿 Conservatory</td>
-                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Motion' if states('binary_sensor.gramps_conservatory_motion') == 'on' else 'Clear' }}</td></tr>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Someone there' if states('binary_sensor.conservatory_occupied') == 'on' else 'Clear' }}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">🍳 Kitchen</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">
+                    {%- if states('binary_sensor.kitchen_occupied') in ['unknown', 'unavailable'] %}<span style="color: #888;">Camera not added yet</span>
+                    {%- elif states('binary_sensor.kitchen_occupied') == 'on' %}Someone there
+                    {%- else %}Clear{% endif %}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Last movement</strong></td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ as_timestamp(states('input_datetime.dad_last_activity')) | timestamp_custom('%H:%M') }}</td></tr>
             </table>
+            <p style="color: #888; font-size: 13px;">Snapshot taken {{ now().strftime('%H:%M') }}.</p>
 
-            <h3>🚿 Bathroom Visits (Yesterday)</h3>
-            <p>{{ states("counter.dad_bathroom_visits") }} visits</p>
+            <h3>🏠 Yesterday</h3>
+            <table style="border-collapse: collapse; margin: 10px 0;">
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">📺 Living Room</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ states('sensor.living_room_time_yesterday') | float(0) | round(1) }} hrs</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">🌿 Conservatory</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ states('sensor.conservatory_time_yesterday') | float(0) | round(1) }} hrs</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">🍳 Kitchen</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ states('sensor.kitchen_time_yesterday') | float(0) | round(1) }} hrs</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">🛏️ Bedroom</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ states('sensor.bedroom_time_yesterday') | float(0) | round(1) }} hrs</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">🚿 Shower room visits</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ states('input_number.dad_bathroom_visits_yesterday') | int(0) }}</td></tr>
+            </table>
 
             <h3>🔋 Sensor Batteries</h3>
             <p>Bedroom: {{ states('sensor.xiaomi_03_85df_battery_level') }}%<br>
@@ -332,6 +459,8 @@
             <h3>🖥️ System Status</h3>
             <p>CPU Temp: {{ states('sensor.cpu_temperature') }}°C<br>
             Disk Usage: {{ states('sensor.disk_usage_percent') }}%<br>
+            Cameras: {{ 'Living Room offline' if states('camera.gramps_living_room_fluent') == 'unavailable' else 'Living Room OK' }},
+            {{ 'Conservatory offline' if states('camera.gramps_conservatory_fluent') == 'unavailable' else 'Conservatory OK' }}<br>
             <strong>💳 Deepgram Balance: ${{ states('sensor.deepgram_balance') }}</strong></p>
 
             <hr>
@@ -422,11 +551,30 @@
             <p>Check ventilation around the Pi.</p>
 
 # -----------------------------------------------------
-# BED TIME DETECTION (Two-step approach for reliability)
-# Step 1: Record entry time immediately when bedroom becomes occupied
-# Step 2: After 10 mins, if still occupied, copy entry time to bed_time
-# This is resilient to Xiaomi cloud outages during the wait period
+# SETTLED DETECTION - two paths, bedroom preferred
+#
+# v1.8: "bed time" is no longer the question. Dad sleeps in his living room
+# chair, and in 100 days of stored history the bedroom sensor has never once
+# recorded presence between 20:00 and 08:00, so the old 10-minutes-in-the-bedroom
+# rule below could never fire and dad_bed_time has sat at 00:00:00 throughout.
+#
+# What is recorded now is dad_settled_time - when he settled for the night,
+# wherever that was - plus input_select.dad_sleep_location saying which. Two
+# automations compete to set it:
+#
+#   1. dad_detect_settled_bedroom  - a real measurement. Wins whenever the
+#      bedroom sensor can answer, and also sets dad_bed_time so a return to the
+#      bed is visible in the history.
+#   2. dad_detect_settled_chair    - an estimate from the drop in movement, used
+#      when the bedroom has nothing to say. Accurate to roughly the hour.
+#
+# Records the moment he actually settled (the sensor's last_changed), not
+# "now minus the wait" - otherwise the 15-minute safety-net trigger writes a
+# nonsense time when it fires hours later. (Gran v1.9.1.)
 # -----------------------------------------------------
+
+# Still useful on its own: when was he last in the bedroom at all? Now records
+# any entry, at any hour, rather than only during the old bed time window.
 - id: 'dad_record_bedroom_entry'
   alias: 'Dad - Record Bedroom Entry Time'
   mode: single
@@ -434,10 +582,6 @@
     - platform: state
       entity_id: binary_sensor.bedroom_occupied
       to: 'on'
-  condition:
-    - condition: time
-      after: '22:00:00'
-      before: '06:00:00'
   action:
     - service: input_datetime.set_datetime
       target:
@@ -445,87 +589,283 @@
       data:
         datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
 
-- id: 'dad_detect_bed_time'
-  alias: 'Dad - Detect Bed Time'
+- id: 'dad_detect_settled_bedroom'
+  alias: 'Dad - Detect Settled (bedroom sensor)'
   mode: single
   trigger:
     - platform: state
       entity_id: binary_sensor.bedroom_occupied
       to: 'on'
-      for:
-        minutes: 10
+      for: '00:30:00'
+    # Safety net: the state trigger only fires on a transition, so if he was
+    # already in bed before the window opened it would never fire at all.
+    - platform: time_pattern
+      minutes: "/15"
   condition:
     - condition: time
-      after: '22:00:00'
-      before: '06:00:00'
-    # Only if we have a valid entry time from today/tonight
+      after: '20:00:00'
+      before: '03:00:00'
+    - condition: state
+      entity_id: binary_sensor.bedroom_occupied
+      state: 'on'
+      for: '00:30:00'
+    # Not already recorded tonight, unless he has been active elsewhere since -
+    # in which case what was recorded was a lie-down, not the night.
     - condition: template
       value_template: >
-        {% set entry = states('input_datetime.dad_bedroom_entry_time') %}
-        {{ entry not in ['unknown', 'unavailable', ''] and
-           (as_timestamp(entry) | default(0)) > (as_timestamp(now()) - 3600) }}
+        {% set settled = states('input_datetime.dad_settled_time') %}
+        {% set last_activity = states('input_datetime.dad_last_activity') %}
+        {% if settled == '00:00:00' or last_activity in ['unknown', 'unavailable', ''] %}
+          true
+        {% else %}
+          {{ (as_timestamp(today_at(settled)) | default(0)) < (as_timestamp(last_activity) | default(0)) }}
+        {% endif %}
   action:
+    - variables:
+        settled_at: >
+          {% set got_in = as_local(states.binary_sensor.bedroom_occupied.last_changed) %}
+          {% set evening = today_at('20:00') if now().hour >= 20 else today_at('20:00') - timedelta(days=1) %}
+          {{ (got_in if got_in > evening else evening).strftime('%H:%M:%S') }}
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_settled_time
+      data:
+        time: "{{ settled_at }}"
+    # Kept in step so the bed-night history stays meaningful
     - service: input_datetime.set_datetime
       target:
         entity_id: input_datetime.dad_bed_time
       data:
-        time: "{{ state_attr('input_datetime.dad_bedroom_entry_time', 'timestamp') | timestamp_custom('%H:%M:%S', true) }}"
+        time: "{{ settled_at }}"
+    - service: input_select.select_option
+      target:
+        entity_id: input_select.dad_sleep_location
+      data:
+        option: 'bed'
+
+- id: 'dad_detect_settled_chair'
+  alias: 'Dad - Detect Settled (chair, estimated)'
+  mode: single
+  trigger:
+    # Movement has stayed below the quiescence threshold for 30 minutes
+    - platform: state
+      entity_id: binary_sensor.dad_quiescent
+      to: 'on'
+      for: '00:30:00'
+    # Safety net. A state trigger with 'for:' fires exactly once, when the timer
+    # completes - and if the time condition below rejects it at that moment, it
+    # never fires again. Backtesting caught this: settle at 19:40 completes its
+    # 30 minutes at 20:10, inside the window, but a quiet run that starts earlier
+    # completes before 20:00 and would have been thrown away for the night.
+    - platform: time_pattern
+      minutes: "/15"
+  condition:
+    - condition: time
+      after: '20:00:00'
+      before: '03:00:00'
+    - condition: state
+      entity_id: binary_sensor.dad_quiescent
+      state: 'on'
+      for: '00:30:00'
+    # The quiet run itself has to have started in the evening window, or a run
+    # that began mid-afternoon would be recorded as the moment he settled
+    - condition: template
+      value_template: >
+        {% set q = as_local(states.binary_sensor.dad_quiescent.last_changed) %}
+        {{ q.hour >= 20 or q.hour < 3 }}
+    # The bedroom path owns this whenever the bedroom sensor can answer
+    - condition: state
+      entity_id: binary_sensor.bedroom_occupied
+      state: 'off'
+    # Don't guess during a cloud outage - "no activity" would be meaningless
+    - condition: state
+      entity_id: input_boolean.xiaomi_cloud_available
+      state: 'on'
+    # He has to actually be there. Without this, an empty house reads as settled.
+    - condition: state
+      entity_id: binary_sensor.living_room_occupied
+      state: 'on'
+    - condition: template
+      value_template: >
+        {% set settled = states('input_datetime.dad_settled_time') %}
+        {% set last_activity = states('input_datetime.dad_last_activity') %}
+        {% if settled == '00:00:00' or last_activity in ['unknown', 'unavailable', ''] %}
+          true
+        {% else %}
+          {{ (as_timestamp(today_at(settled)) | default(0)) < (as_timestamp(last_activity) | default(0)) }}
+        {% endif %}
+  action:
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_settled_time
+      data:
+        time: >
+          {% set quiet_from = as_local(states.binary_sensor.dad_quiescent.last_changed) %}
+          {% set evening = today_at('20:00') if now().hour >= 20 else today_at('20:00') - timedelta(days=1) %}
+          {{ (quiet_from if quiet_from > evening else evening).strftime('%H:%M:%S') }}
+    - service: input_select.select_option
+      target:
+        entity_id: input_select.dad_sleep_location
+      data:
+        option: 'chair'
 
 # -----------------------------------------------------
-# WAKE TIME DETECTION
-# Dad wakes 6-7am, detect when he leaves bedroom
+# UP FOR THE DAY - two paths, mirroring settled detection
+#
+# v1.8: the requirement is "up for good", not "first stirred". A pre-dawn trip to
+# the loo must not count, or the recorded time drifts hours earlier than the
+# truth and drags the rolling average with it - exactly what happened at Gran's,
+# where wake was logged at 05:15 on a morning she slept until 09:00 (v1.9.3).
+#
+# Bedroom path: the bed has been empty for 20 continuous minutes. Returning to
+# bed resets that timer, so a loo trip cannot satisfy it.
+# Chair path: movement has stayed ABOVE the quiescence threshold for 45 minutes.
+# A single five-minute trip cannot hold that - it leaves the 30-minute rolling
+# window after half an hour. Two trips in quick succession can, so this can still
+# read early on a broken night; the chair sensor is what fixes that properly.
 # -----------------------------------------------------
 - id: 'dad_detect_wake_time'
-  alias: 'Dad - Detect Wake Time'
+  alias: 'Dad - Detect Up For The Day (bedroom sensor)'
   mode: single
   trigger:
     - platform: state
       entity_id: binary_sensor.bedroom_occupied
       from: 'on'
       to: 'off'
-      for:
-        minutes: 10
+      for: '00:20:00'
   condition:
     - condition: time
       after: '05:00:00'
-      before: '10:00:00'
+      before: '12:00:00'
+    # Only once he has actually settled for a night
     - condition: template
-      value_template: "{{ states('input_datetime.dad_bed_time') != 'unknown' }}"
+      value_template: >
+        {{ states('input_datetime.dad_settled_time') not in ['unknown', 'unavailable', '', '00:00:00'] }}
+    # Only once per morning. dad_up_time is zeroed at noon, so "still 00:00:00"
+    # is the correct "not yet recorded today" test. The old guard compared bed
+    # hour against wake hour, which is true every morning regardless and so
+    # re-recorded on every movement until noon. (Gran v1.9.)
+    - condition: template
+      value_template: >
+        {{ states('input_datetime.dad_up_time') in ['unknown', 'unavailable', '', '00:00:00'] }}
   action:
+    - variables:
+        # When the bed actually emptied - 20 minutes before this fires
+        up_mins: >
+          {% set w = as_local(states.binary_sensor.bedroom_occupied.last_changed) %}
+          {{ w.hour * 60 + w.minute }}
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_up_time
+      data:
+        time: "{{ '%02d:%02d:00' | format(up_mins | int // 60, up_mins | int % 60) }}"
+    # Kept in step for bed nights
     - service: input_datetime.set_datetime
       target:
         entity_id: input_datetime.dad_wake_time
       data:
-        time: "{{ now().strftime('%H:%M:%S') }}"
-    # Update rolling average wake time
+        time: "{{ '%02d:%02d:00' | format(up_mins | int // 60, up_mins | int % 60) }}"
     - service: input_datetime.set_datetime
       target:
-        entity_id: input_datetime.dad_avg_wake_time
+        entity_id: input_datetime.dad_avg_up_time
       data:
         time: >
-          {% set current_wake = now().hour * 60 + now().minute %}
-          {% set avg_time = states('input_datetime.dad_avg_wake_time') %}
-          {% if avg_time == 'unknown' or avg_time == '' %}
-            {{ now().strftime('%H:%M:%S') }}
+          {% set current = up_mins | int %}
+          {% set avg_time = states('input_datetime.dad_avg_up_time') %}
+          {% if avg_time in ['unknown', 'unavailable', '', '00:00:00'] %}
+            {{ '%02d:%02d:00' | format(current // 60, current % 60) }}
           {% else %}
             {% set avg_parts = avg_time.split(':') %}
             {% set avg_mins = avg_parts[0]|int * 60 + avg_parts[1]|int %}
-            {% set new_avg = (avg_mins * 0.8 + current_wake * 0.2) | int %}
+            {% set new_avg = (avg_mins * 0.8 + current * 0.2) | int %}
+            {{ '%02d:%02d:00' | format(new_avg // 60, new_avg % 60) }}
+          {% endif %}
+
+- id: 'dad_detect_up_chair'
+  alias: 'Dad - Detect Up For The Day (chair, estimated)'
+  mode: single
+  trigger:
+    - platform: state
+      entity_id: binary_sensor.dad_quiescent
+      to: 'off'
+      for: '00:30:00'
+    # Same safety net as the settled path - see the note there
+    - platform: time_pattern
+      minutes: "/15"
+  condition:
+    - condition: time
+      after: '05:00:00'
+      before: '12:00:00'
+    - condition: state
+      entity_id: binary_sensor.dad_quiescent
+      state: 'off'
+      for: '00:30:00'
+    # The run of movement has to have STARTED after 05:00. Without this, a
+    # restless spell beginning at 02:00 and continuing into the morning is
+    # recorded as the moment he got up - the backtest produced exactly that,
+    # logging 02:04 as an up time.
+    - condition: template
+      value_template: >
+        {% set q = as_local(states.binary_sensor.dad_quiescent.last_changed) %}
+        {{ 5 <= q.hour < 12 }}
+    # The bedroom path owns this whenever the bedroom sensor can answer
+    - condition: state
+      entity_id: binary_sensor.bedroom_occupied
+      state: 'off'
+    - condition: state
+      entity_id: input_boolean.xiaomi_cloud_available
+      state: 'on'
+    - condition: template
+      value_template: >
+        {{ states('input_datetime.dad_settled_time') not in ['unknown', 'unavailable', '', '00:00:00'] }}
+    - condition: template
+      value_template: >
+        {{ states('input_datetime.dad_up_time') in ['unknown', 'unavailable', '', '00:00:00'] }}
+  action:
+    - variables:
+        # When he actually stirred - 45 minutes before this fires
+        up_mins: >
+          {% set w = as_local(states.binary_sensor.dad_quiescent.last_changed) %}
+          {{ w.hour * 60 + w.minute }}
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_up_time
+      data:
+        time: "{{ '%02d:%02d:00' | format(up_mins | int // 60, up_mins | int % 60) }}"
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_avg_up_time
+      data:
+        time: >
+          {% set current = up_mins | int %}
+          {% set avg_time = states('input_datetime.dad_avg_up_time') %}
+          {% if avg_time in ['unknown', 'unavailable', '', '00:00:00'] %}
+            {{ '%02d:%02d:00' | format(current // 60, current % 60) }}
+          {% else %}
+            {% set avg_parts = avg_time.split(':') %}
+            {% set avg_mins = avg_parts[0]|int * 60 + avg_parts[1]|int %}
+            {% set new_avg = (avg_mins * 0.8 + current * 0.2) | int %}
             {{ '%02d:%02d:00' | format(new_avg // 60, new_avg % 60) }}
           {% endif %}
 
 # -----------------------------------------------------
-# LATE WAKE ALERT
-# Alert if Dad hasn't woken up within 45 mins of average
+# LATE RISE ALERT
+# Alert if Dad hasn't got up within 45 mins of his usual time
+#
+# v1.8: rewritten. The old version required binary_sensor.bedroom_occupied to be
+# 'on' before it would fire, so once he moved to the chair it could not fire at
+# all - and it carried the same broken once-per-morning guard that dragged
+# Gran's average to nearly noon (comparing bed hour against wake hour is true
+# every morning). It now watches "still settled, wherever he is".
 # -----------------------------------------------------
 - id: 'dad_late_wake_alert'
-  alias: 'Dad - Late Wake Alert'
+  alias: 'Dad - Late Rise Alert'
   mode: single
   trigger:
     - platform: template
       value_template: >
-        {% set avg_time = states('input_datetime.dad_avg_wake_time') %}
-        {% if avg_time != 'unknown' and avg_time != '' %}
+        {% set avg_time = states('input_datetime.dad_avg_up_time') %}
+        {% if avg_time not in ['unknown', 'unavailable', '', '00:00:00'] %}
           {% set avg_parts = avg_time.split(':') %}
           {% set avg_mins = avg_parts[0]|int * 60 + avg_parts[1]|int + 45 %}
           {% set current_mins = now().hour * 60 + now().minute %}
@@ -543,29 +883,95 @@
       state: 'on'
     - condition: time
       after: '05:00:00'
-      before: '10:00:00'
-    - condition: state
-      entity_id: binary_sensor.bedroom_occupied
-      state: 'on'
+      before: '12:00:00'
+    # Still settled - either visibly in bed, or still below the movement
+    # threshold in the chair
+    - condition: or
+      conditions:
+        - condition: state
+          entity_id: binary_sensor.bedroom_occupied
+          state: 'on'
+        - condition: state
+          entity_id: binary_sensor.dad_quiescent
+          state: 'on'
+    # Only if he hasn't been recorded as up today. dad_up_time is zeroed at noon.
     - condition: template
       value_template: >
-        {% set wake = states('input_datetime.dad_wake_time') %}
-        {% set bed = states('input_datetime.dad_bed_time') %}
-        {{ wake == 'unknown' or (bed != 'unknown' and
-           strptime(bed, '%H:%M:%S').hour > strptime(wake, '%H:%M:%S').hour) }}
+        {{ states('input_datetime.dad_up_time') in ['unknown', 'unavailable', '', '00:00:00'] }}
   action:
     - service: notify.email_family
       data:
-        title: "Dad - Late Wake Up"
-        message: "Dad hasn't woken up yet and it's past his usual time"
+        title: "Dad - Late Getting Up"
+        message: "Dad hasn't got up yet and it's past his usual time"
         data:
           html: >
-            <h2 style="color: #f0ad4e;">🛏️ Late Wake Up Alert</h2>
-            <p>Dad is still in the bedroom and it's <strong>45+ minutes past his usual wake time</strong>.</p>
+            <h2 style="color: #f0ad4e;">🛏️ Late Getting Up</h2>
+            <p>Dad still hasn't stirred and it's <strong>45+ minutes past his usual time</strong>.</p>
             <p><strong>Current time:</strong> {{ now().strftime('%I:%M %p') }}<br>
-            <strong>Average wake time:</strong> {{ states('input_datetime.dad_avg_wake_time') }}<br>
-            <strong>Bed time last night:</strong> {{ states('input_datetime.dad_bed_time') }}</p>
+            <strong>Usual time up:</strong> {{ states('input_datetime.dad_avg_up_time') }}<br>
+            <strong>Settled last night:</strong> {{ states('input_datetime.dad_settled_time') }}
+            ({{ states('input_select.dad_sleep_location') }})<br>
+            <strong>Where he is now:</strong>
+            {%- if states('binary_sensor.bedroom_occupied') == 'on' %} bedroom
+            {%- elif states('binary_sensor.living_room_occupied') == 'on' %} living room
+            {%- else %} not currently detected{% endif %}</p>
             <p style="color: #d9534f;">Please check in if concerned.</p>
+
+# -----------------------------------------------------
+# CAMERA OFFLINE ALERT
+#
+# v1.8: there was no alert for a dead camera at all. At Gran's that is how a
+# camera sat broken for ten days without anyone noticing - and now that the
+# cameras are the primary sleep signal here, a silent one costs more.
+# Rate limited to one email per 6 hours so a flapping camera cannot spam.
+# -----------------------------------------------------
+- id: 'dad_camera_offline_alert'
+  alias: 'Dad - Camera Offline Alert'
+  mode: single
+  trigger:
+    - platform: state
+      entity_id:
+        - camera.gramps_living_room_fluent
+        - camera.gramps_conservatory_fluent
+      to: 'unavailable'
+      for: '00:30:00'
+  condition:
+    - condition: state
+      entity_id: input_boolean.dad_monitoring_enabled
+      state: 'on'
+    - condition: time
+      after: '08:00:00'
+      before: '22:00:00'
+    - condition: template
+      value_template: >
+        {% set last = states('input_datetime.dad_camera_alert_sent') %}
+        {% if last in ['unknown', 'unavailable', ''] %}
+          true
+        {% else %}
+          {{ (as_timestamp(now()) - (as_timestamp(last) | default(0))) > 21600 }}
+        {% endif %}
+  action:
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_camera_alert_sent
+      data:
+        datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+    - service: notify.email_family
+      data:
+        title: "Dad System - Camera Offline"
+        message: "A camera has been offline for 30 minutes"
+        data:
+          html: >
+            <h2 style="color: #f0ad4e;">📷 Camera Offline</h2>
+            <p><strong>{{ trigger.to_state.attributes.friendly_name if trigger.to_state is defined else 'A camera' }}</strong> has been unreachable for over 30 minutes.</p>
+            <p>The cameras are now the main way the system sees Dad in his chair, so a dead one leaves a real gap in coverage.</p>
+            <table style="border-collapse: collapse; margin: 20px 0;">
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">📺 Living Room</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Offline' if states('camera.gramps_living_room_fluent') == 'unavailable' else 'Online' }}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">🌿 Conservatory</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Offline' if states('camera.gramps_conservatory_fluent') == 'unavailable' else 'Online' }}</td></tr>
+            </table>
+            <p>Usually a power cycle at the camera fixes it. Check the plug before anything else.</p>
 
 # -----------------------------------------------------
 # MOTION SNAPSHOTS
@@ -881,12 +1287,17 @@
 # SHOWER ROOM EXTENDED PRESENCE ALERT
 # Alert if Dad is in the shower room for 30+ minutes
 # -----------------------------------------------------
+# v1.8: watches the sticky template sensor. The old version waited for a raw
+# template to stay true for 30 unbroken minutes, but the Xiaomi entity blinks
+# 'unavailable' roughly every 11 minutes, which reset the timer - so in practice
+# this alert could almost never reach 30 minutes and fire.
 - id: 'dad_shower_extended_presence'
   alias: 'Dad - Shower Room Extended Presence'
   mode: single
   trigger:
-    - platform: template
-      value_template: "{{ 'has' in states('sensor.xiaomi_03_b987_occupancy_sensor') | lower }}"
+    - platform: state
+      entity_id: binary_sensor.shower_room_occupied
+      to: 'on'
       for:
         minutes: 30
   condition:
@@ -908,30 +1319,82 @@
 # -----------------------------------------------------
 # BATHROOM VISIT TRACKING
 # -----------------------------------------------------
+# v1.8: counts off the sticky template sensor rather than the raw Xiaomi entity.
+# The raw entity blinks 'unavailable' about every 11 minutes, and a blink in the
+# middle of a visit read as the end of one visit and the start of another - the
+# counter has been over-reporting ever since it was written. Also splits out the
+# overnight trips, which are the figure that actually means something.
 - id: 'dad_bathroom_visit_count'
   alias: 'Dad - Count Bathroom Visit'
   mode: single
   trigger:
-    - platform: template
-      value_template: "{{ 'has' in states('sensor.xiaomi_03_b987_occupancy_sensor') | lower }}"
-  condition:
-    - condition: template
-      value_template: "{{ 'has' not in trigger.from_state.state | lower if trigger.from_state else true }}"
+    - platform: state
+      entity_id: binary_sensor.shower_room_occupied
+      to: 'on'
   action:
     - service: counter.increment
       target:
         entity_id: counter.dad_bathroom_visits
+    - condition: time
+      after: '22:00:00'
+      before: '07:00:00'
+    - service: counter.increment
+      target:
+        entity_id: counter.dad_night_disturbances
+    # Debounce: one visit cannot be counted twice within five minutes
     - delay:
         minutes: 5
 
 - id: 'dad_reset_daily_times'
-  alias: 'Dad - Reset Daily Bed/Wake Times'
+  alias: 'Dad - Reset Daily Sleep Times'
   mode: single
   trigger:
-    # Reset after daily summary email (sent at 08:00)
+    # Reset after daily summary email (sent at 08:00), and after Dad is normally
+    # up, so a late riser is not zeroed out mid-morning
     - platform: time
       at: '12:00:00'
   action:
+    # Park the finished night's figures BEFORE zeroing them. The 08:00 email
+    # reads the _prev values, because Dad is often not up until after it is sent
+    # and the live value would still be the midnight default. (Gran v1.9.)
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_settled_time_prev
+      data:
+        time: "{{ states('input_datetime.dad_settled_time') }}"
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_up_time_prev
+      data:
+        time: "{{ states('input_datetime.dad_up_time') }}"
+    # Consecutive nights not spent in the bed - the trend worth watching, and the
+    # thing worth being able to quote to a GP with dates behind it.
+    - service: input_number.set_value
+      target:
+        entity_id: input_number.dad_chair_nights
+      data:
+        value: >
+          {% set loc = states('input_select.dad_sleep_location') %}
+          {% set n = states('input_number.dad_chair_nights') | int(0) %}
+          {% if loc == 'chair' %}{{ n + 1 }}{% elif loc == 'bed' %}0{% else %}{{ n }}{% endif %}
+    - service: input_number.set_value
+      target:
+        entity_id: input_number.dad_night_disturbances_yesterday
+      data:
+        value: "{{ states('counter.dad_night_disturbances') | int(0) }}"
+    - service: counter.reset
+      target:
+        entity_id: counter.dad_night_disturbances
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_settled_time
+      data:
+        time: '00:00:00'
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_up_time
+      data:
+        time: '00:00:00'
     - service: input_datetime.set_datetime
       target:
         entity_id: input_datetime.dad_bed_time
@@ -942,13 +1405,27 @@
         entity_id: input_datetime.dad_wake_time
       data:
         time: '00:00:00'
+    - service: input_select.select_option
+      target:
+        entity_id: input_select.dad_sleep_location
+      data:
+        option: 'unclear'
 
 - id: 'dad_bathroom_reset_daily'
   alias: 'Dad - Reset Bathroom Counter Daily'
+  mode: single
   trigger:
     - platform: time
       at: '00:00:00'
   action:
+    # Park yesterday's total first - the 08:00 email has a "Yesterday" heading but
+    # was reading the counter live, which by then is today's running count.
+    # (Gran v1.9.)
+    - service: input_number.set_value
+      target:
+        entity_id: input_number.dad_bathroom_visits_yesterday
+      data:
+        value: "{{ states('counter.dad_bathroom_visits') | int(0) }}"
     - service: counter.reset
       target:
         entity_id: counter.dad_bathroom_visits

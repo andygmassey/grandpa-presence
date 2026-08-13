@@ -42,36 +42,71 @@ views:
           {% set shower_stale_val = states('sensor.shower_room_sensor_stale') %}
           {% set bedroom_stale = bedroom_stale_val in ['True', 'true', 'unknown', 'unavailable'] %}
           {% set shower_stale = shower_stale_val in ['True', 'true', 'unknown', 'unavailable'] %}
-          {% set living_motion = states('binary_sensor.gramps_living_room_motion') %}
-          {% set conservatory_motion = states('binary_sensor.gramps_conservatory_motion') %}
+          {% set living = states('binary_sensor.living_room_occupied') %}
+          {% set conservatory = states('binary_sensor.conservatory_occupied') %}
+          {% set kitchen = states('binary_sensor.kitchen_occupied') %}
 
           | Room | Status | Last Update |
           |------|--------|-------------|
           | 🛏️ Bedroom | {{ 'Presence' if 'has' in bedroom_state|lower else ('?' if bedroom_state in ['unknown','unavailable'] else 'Empty') }}{% if bedroom_stale %} ⚠️{% endif %} | {{ bedroom_age if bedroom_age not in ['unknown','unavailable'] else 'No data' }}{% if bedroom_stale and bedroom_age not in ['unknown','unavailable'] %} **STALE**{% endif %} |
           | 🚿 Shower Room | {{ 'Presence' if 'has' in shower_state|lower else ('?' if shower_state in ['unknown','unavailable'] else 'Empty') }}{% if shower_stale %} ⚠️{% endif %} | {{ shower_age if shower_age not in ['unknown','unavailable'] else 'No data' }}{% if shower_stale and shower_age not in ['unknown','unavailable'] %} **STALE**{% endif %} |
-          | 📺 Living Room | {{ 'Motion' if living_motion == 'on' else ('?' if living_motion in ['unknown','unavailable'] else 'Empty') }} | Camera |
-          | 🌿 Conservatory | {{ 'Motion' if conservatory_motion == 'on' else ('?' if conservatory_motion in ['unknown','unavailable'] else 'Empty') }} | Camera |
+          | 📺 Living Room | {{ 'Someone there' if living == 'on' else ('?' if living in ['unknown','unavailable'] else 'Clear') }} | Camera |
+          | 🌿 Conservatory | {{ 'Someone there' if conservatory == 'on' else ('?' if conservatory in ['unknown','unavailable'] else 'Clear') }} | Camera |
+          | 🍳 Kitchen | {{ 'Someone there' if kitchen == 'on' else ('Camera not added yet' if kitchen in ['unknown','unavailable'] else 'Clear') }} | Camera |
 
           {% if bedroom_stale or shower_stale %}
           ---
           ⚠️ **Warning:** One or more Xiaomi sensors have stale data. The status shown may not be current.
           {% endif %}
 
-      # ── Sleep Pattern ──
-      - type: horizontal-stack
-        cards:
-          - type: entity
-            entity: input_datetime.dad_bed_time
-            name: Bed Time
+      # ── Sleep & Rest ──
+      # v1.8: settled/up replace bed/wake as the primary pair. Dad sleeps in his
+      # chair, so these are location-agnostic; where he slept is reported
+      # separately rather than assumed.
+      - type: entities
+        title: Sleep & Rest
+        show_header_toggle: false
+        entities:
+          - entity: input_select.dad_sleep_location
+            name: Slept in
+            icon: mdi:sleep
+          - entity: input_datetime.dad_settled_time
+            name: Settled for the evening
             icon: mdi:bed-clock
-          - type: entity
-            entity: input_datetime.dad_wake_time
-            name: Wake Time
+          - entity: input_datetime.dad_up_time
+            name: Up for the day
             icon: mdi:weather-sunset-up
-          - type: entity
-            entity: input_datetime.dad_avg_wake_time
-            name: Avg Wake
+          - entity: input_datetime.dad_avg_up_time
+            name: Usual time up
             icon: mdi:chart-line
+          - entity: input_number.dad_chair_nights
+            name: Consecutive nights in the chair
+            icon: mdi:seat-recline-normal
+          - entity: counter.dad_night_disturbances
+            name: Night trips to the shower room
+            icon: mdi:weather-night
+          - type: divider
+          - entity: binary_sensor.dad_quiescent
+            name: Settled right now
+            icon: mdi:sleep
+          - entity: sensor.dad_activity_30m
+            name: Movement in the last 30 min (hrs)
+            icon: mdi:run
+
+      # ── The bed, on the nights he uses it ──
+      - type: entities
+        title: Bedroom (when used)
+        show_header_toggle: false
+        entities:
+          - entity: input_datetime.dad_bed_time
+            name: Got into bed
+            icon: mdi:bed
+          - entity: input_datetime.dad_wake_time
+            name: Left the bed
+            icon: mdi:bed-empty
+          - entity: input_datetime.dad_bedroom_entry_time
+            name: Last in the bedroom at all
+            icon: mdi:door-open
 
       # ── Camera Feeds ──
       - type: horizontal-stack
@@ -132,6 +167,8 @@ views:
                 name: Daytime Alert Threshold
               - entity: input_number.nighttime_alert_hours
                 name: Nighttime Alert Threshold
+              - entity: input_number.dad_quiescence_minutes
+                name: Settled Threshold
 
       # ── Grafana Charts ──
       # NOTE: Lovelace YAML does NOT support !secret - URLs must be inline

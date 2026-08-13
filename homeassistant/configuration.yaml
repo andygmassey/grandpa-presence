@@ -51,6 +51,15 @@ influxdb:
       - binary_sensor.gramps_living_room_motion
       - binary_sensor.gramps_conservatory_motion
       - counter.dad_bathroom_visits
+      # v1.8: the signals the chair-era sleep model is built on, so they can be
+      # charted in Grafana over months rather than the recorder's 10 days.
+      - binary_sensor.living_room_occupied
+      - binary_sensor.conservatory_occupied
+      - binary_sensor.kitchen_occupied
+      - binary_sensor.shower_room_occupied
+      - binary_sensor.dad_quiescent
+      - sensor.dad_activity_30m
+      - counter.dad_night_disturbances
 
 # Email notifications
 notify:
@@ -90,6 +99,36 @@ input_datetime:
     name: Dad Bedroom Entry Time
     has_date: true
     has_time: true
+  # v1.8: location-agnostic sleep tracking. Dad sleeps in his living room chair,
+  # and the bedroom sensor has never recorded overnight presence in 100 days of
+  # history, so bed_time/wake_time above can never be set. These replace them as
+  # the primary pair: "settled for the night" and "up for the day", wherever that
+  # happens. bed_time/wake_time are kept and are still set by the bedroom path
+  # whenever the bedroom sensor does report him, which is what marks a bed night.
+  dad_settled_time:
+    name: Dad Settled Time
+    has_date: false
+    has_time: true
+  dad_settled_time_prev:
+    name: Dad Settled Time (Previous Night)
+    has_date: false
+    has_time: true
+  dad_up_time:
+    name: Dad Up Time
+    has_date: false
+    has_time: true
+  # The daily summary goes out at 08:00 but Dad is often not up until after that,
+  # so the live value is still 00:00:00 when the email is composed. The reset
+  # automation parks the finished day's value here first and the email reads it.
+  # (Gran v1.9 hit exactly this with wake time.)
+  dad_up_time_prev:
+    name: Dad Up Time (Previous Day)
+    has_date: false
+    has_time: true
+  dad_avg_up_time:
+    name: Dad Average Up Time
+    has_date: false
+    has_time: true
   bedroom_sensor_last_update:
     name: Bedroom Sensor Last Update
     has_date: true
@@ -110,6 +149,11 @@ input_datetime:
     name: Xiaomi Recovery Notification Last Sent
     has_date: true
     has_time: true
+  # Rate limit for the camera offline alert
+  dad_camera_alert_sent:
+    name: Camera Offline Alert Last Sent
+    has_date: true
+    has_time: true
 
 input_boolean:
   dad_monitoring_enabled:
@@ -121,47 +165,272 @@ input_boolean:
     icon: mdi:cloud-check
     initial: true
 
+# Where Dad settled last night. Set by whichever detection path fired: the
+# bedroom sensor holding presence means 'bed', the living-room quiescence path
+# means 'chair'. No 'initial:' so it restores across restarts.
+input_select:
+  dad_sleep_location:
+    name: Dad Sleep Location
+    icon: mdi:sleep
+    options:
+      - unclear
+      - bed
+      - chair
+
+# NOTE on 'initial:' - it forces the value back to this number on every HA
+# restart, so a change made in the dashboard will not survive a restart. That is
+# deliberate for the two alert thresholds: they are the primary safety net now
+# that Dad sleeps in his chair, so they are pinned in version control rather than
+# left to whatever was last clicked. Change them here, not in the UI.
+#
+# v1.8 thresholds are measured, not guessed. Across 10 days of recorder history
+# the longest gap between ANY sensor event was 88 minutes during the day and 169
+# minutes overnight. The old 4h/12h settings meant an overnight collapse could go
+# unreported for half a day.
+#
+# Both are set above the worst observed gap with real headroom rather than right
+# on top of it. 90 minutes would have cleared the 88-minute daytime record by
+# two minutes, which over months means the occasional quiet afternoon raising a
+# false alarm - and alert fatigue is the failure mode that actually kills these
+# systems (Gran's 15-minute daytime threshold cried wolf several times a day
+# before v1.8.3 widened it). 2 hours still halves the old detection time.
+# Both can tighten once a chair sensor can tell "settled but present" apart from
+# "nothing detected at all".
 input_number:
   daytime_alert_hours:
     name: Daytime No Activity Alert (hours)
-    min: 1
+    min: 0.5
     max: 12
     step: 0.5
-    initial: 4
+    initial: 2
     unit_of_measurement: hours
   nighttime_alert_hours:
     name: Nighttime No Activity Alert (hours)
-    min: 4
+    min: 1
     max: 16
-    step: 1
-    initial: 12
+    step: 0.5
+    initial: 3.5
     unit_of_measurement: hours
+  # Minutes of detected activity within the last 30 minutes, below which Dad
+  # counts as settled.
+  #
+  # Set by replaying 10 days of recorded history through this exact logic and
+  # sweeping the threshold. A tight value (2 min per 30, which is what the
+  # overnight duty cycle suggested on paper) only found a settled period on 3
+  # nights out of 10 - he shifts about enough in the chair, and the camera's
+  # person detection pulses often enough, to keep breaking the run. 10 minutes
+  # per 30 finds one on 9 nights out of 10 and puts them between 20:14 and 00:29.
+  dad_quiescence_minutes:
+    name: Settled Threshold (activity mins per 30)
+    min: 0.5
+    max: 25
+    step: 0.5
+    initial: 10
+    unit_of_measurement: min
+  # Counters are reset daily, so the 08:00 email would otherwise report today's
+  # running total under a "Yesterday" heading. The reset automations park the
+  # finished totals in these first. (Gran v1.9.)
+  dad_bathroom_visits_yesterday:
+    name: Dad Bathroom Visits Yesterday
+    min: 0
+    max: 200
+    step: 1
+    mode: box
+  dad_night_disturbances_yesterday:
+    name: Dad Night Disturbances Yesterday
+    min: 0
+    max: 100
+    step: 1
+    mode: box
+  # Consecutive nights not spent in the bed. No 'initial:' - this has to survive
+  # restarts to mean anything.
+  dad_chair_nights:
+    name: Dad Consecutive Chair Nights
+    min: 0
+    max: 999
+    step: 1
+    mode: box
 
 # Template sensors using actual Xiaomi sensor
 # Using trigger-based sensors for reliable state tracking at startup (v1.6)
+#
+# v1.8: both occupancy templates now HOLD their last value when the source reads
+# 'unavailable'. The Xiaomi cloud drops each sensor for 1-2 seconds roughly every
+# 11 minutes (2,020 dropouts per sensor over 10 days, 8.3/hour). The old
+# templates read that as "empty", producing a false off/on pair every time, which
+# inflated the bathroom visit count and reset any 'for:' timer waiting on
+# continuous presence. Ported from Gran v1.8.4.
+#
+# The time_pattern trigger is a startup guard: at HA start the Xiaomi entities
+# load after the templates, and a pure state trigger leaves the template stale
+# until the next occupancy CHANGE. Ported from Gran v1.8.2.
 template:
   - trigger:
       - platform: state
         entity_id: sensor.xiaomi_03_b987_occupancy_sensor
       - platform: homeassistant
         event: start
+      - platform: time_pattern
+        minutes: "/5"
     binary_sensor:
       - name: "Shower Room Occupied"
         device_class: occupancy
         state: >
           {% set s = states('sensor.xiaomi_03_b987_occupancy_sensor') | lower %}
-          {{ s not in ['unknown', 'unavailable', ''] and ('has' in s or 'someone' in s or s in ['presence', 'on', 'true', '1']) }}
+          {% if s in ['unknown', 'unavailable', ''] %}
+            {{ this.state == 'on' if this is defined else false }}
+          {% else %}
+            {{ 'has' in s or 'someone' in s or s in ['presence', 'on', 'true', '1'] }}
+          {% endif %}
   - trigger:
       - platform: state
         entity_id: sensor.xiaomi_03_85df_occupancy_sensor
       - platform: homeassistant
         event: start
+      - platform: time_pattern
+        minutes: "/5"
     binary_sensor:
       - name: "Bedroom Occupied"
         device_class: occupancy
         state: >
           {% set s = states('sensor.xiaomi_03_85df_occupancy_sensor') | lower %}
-          {{ s not in ['unknown', 'unavailable', ''] and ('has' in s or 'someone' in s or s in ['presence', 'on', 'true', '1']) }}
+          {% if s in ['unknown', 'unavailable', ''] %}
+            {{ this.state == 'on' if this is defined else false }}
+          {% else %}
+            {{ 'has' in s or 'someone' in s or s in ['presence', 'on', 'true', '1'] }}
+          {% endif %}
+
+  # v1.8: composite room occupancy = camera motion OR camera AI person detection,
+  # each held for 10 minutes after it last cleared. Raw motion badly under-reports
+  # a still Dad: the person sensors fire as short pulses (0-7% of any hour) rather
+  # than staying on while he is visible, so without the hold neither signal alone
+  # describes "someone is in this room". Ported from Gran v1.9.
+  #
+  # The hold is computed from last_changed rather than with delay_off: delay_off
+  # is only applied to a genuine on->off transition, so from the startup 'unknown'
+  # state the entity never commits to 'off' and sits at 'unknown' indefinitely.
+  # Trigger-based with a 1-minute tick always has a real value within a minute.
+  - trigger:
+      - platform: state
+        entity_id:
+          - binary_sensor.gramps_living_room_motion
+          - binary_sensor.gramps_living_room_person
+      - platform: time_pattern
+        minutes: "/1"
+      - platform: homeassistant
+        event: start
+    binary_sensor:
+      - name: "Living Room Occupied"
+        device_class: occupancy
+        state: >
+          {% set hold = 600 %}
+          {% set m = states.binary_sensor.gramps_living_room_motion %}
+          {% set p = states.binary_sensor.gramps_living_room_person %}
+          {% set m_on = m is not none and (m.state == 'on'
+             or (m.state == 'off' and (now() - m.last_changed).total_seconds() < hold)) %}
+          {% set p_on = p is not none and (p.state == 'on'
+             or (p.state == 'off' and (now() - p.last_changed).total_seconds() < hold)) %}
+          {{ m_on or p_on }}
+  - trigger:
+      - platform: state
+        entity_id:
+          - binary_sensor.gramps_conservatory_motion
+          - binary_sensor.gramps_conservatory_person
+      - platform: time_pattern
+        minutes: "/1"
+      - platform: homeassistant
+        event: start
+    binary_sensor:
+      - name: "Conservatory Occupied"
+        device_class: occupancy
+        state: >
+          {% set hold = 600 %}
+          {% set m = states.binary_sensor.gramps_conservatory_motion %}
+          {% set p = states.binary_sensor.gramps_conservatory_person %}
+          {% set m_on = m is not none and (m.state == 'on'
+             or (m.state == 'off' and (now() - m.last_changed).total_seconds() < hold)) %}
+          {% set p_on = p is not none and (p.state == 'on'
+             or (p.state == 'off' and (now() - p.last_changed).total_seconds() < hold)) %}
+          {{ m_on or p_on }}
+  # Kitchen camera (192.168.1.114). Wired up ahead of the camera being added to
+  # Home Assistant - until then both source entities are missing and this stays
+  # off, which is harmless everywhere it is used.
+  - trigger:
+      - platform: state
+        entity_id:
+          - binary_sensor.gramps_kitchen_motion
+          - binary_sensor.gramps_kitchen_person
+      - platform: time_pattern
+        minutes: "/1"
+      - platform: homeassistant
+        event: start
+    binary_sensor:
+      - name: "Kitchen Occupied"
+        device_class: occupancy
+        # Unavailable rather than 'off' until the camera exists. An empty room
+        # and a room nobody is watching are different answers, and this system
+        # should not report the second as the first.
+        availability: >
+          {{ states.binary_sensor.gramps_kitchen_motion is not none
+             or states.binary_sensor.gramps_kitchen_person is not none }}
+        state: >
+          {% set hold = 600 %}
+          {% set m = states.binary_sensor.gramps_kitchen_motion %}
+          {% set p = states.binary_sensor.gramps_kitchen_person %}
+          {% set m_on = m is not none and (m.state == 'on'
+             or (m.state == 'off' and (now() - m.last_changed).total_seconds() < hold)) %}
+          {% set p_on = p is not none and (p.state == 'on'
+             or (p.state == 'off' and (now() - p.last_changed).total_seconds() < hold)) %}
+          {{ m_on or p_on }}
+
+  # Raw "something is happening in the house" flag - no hold, deliberately.
+  # This is the entity sensor.dad_activity_30m measures, so it has to reflect the
+  # instantaneous truth; the holds live in the room composites above.
+  # State-based rather than trigger-based so its recorded history is continuous,
+  # which is what history_stats reads.
+  #
+  # Bedroom occupancy is deliberately NOT in here. It is a LOCATION signal, not a
+  # movement one: an mmWave sensor holds presence continuously while he lies
+  # still, so including it would read a night in bed as an unbroken night of
+  # activity - never quiescent, no settled time, and "up and about" pinned at 24
+  # hours. The bedroom instead suppresses the no-activity alerts directly and
+  # drives its own bed-time detection path. Same separation as Gran v1.8.2.
+  - binary_sensor:
+      - name: "Dad Activity Raw"
+        device_class: motion
+        state: >
+          {{ states('binary_sensor.gramps_living_room_motion') == 'on'
+             or states('binary_sensor.gramps_living_room_person') == 'on'
+             or states('binary_sensor.gramps_conservatory_motion') == 'on'
+             or states('binary_sensor.gramps_conservatory_person') == 'on'
+             or states('binary_sensor.gramps_kitchen_motion') == 'on'
+             or states('binary_sensor.gramps_kitchen_person') == 'on'
+             or states('binary_sensor.shower_room_occupied') == 'on' }}
+
+  # "Dad is settled" - the chair-era replacement for "the bedroom is occupied".
+  #
+  # This is an ESTIMATE and is labelled as one wherever it is reported. Settling
+  # into a chair is a change in behaviour, not a change in location, so the only
+  # thing that distinguishes it is the rate of detected movement.
+  #
+  # Be clear about what it can and cannot say: sitting still watching television
+  # and sleeping in the same chair look identical to a camera, so what this
+  # actually detects is "settled for the evening", which is the start of the
+  # quiet period rather than the moment he falls asleep. Backtesting puts it
+  # between 20:14 and 00:29 across ten nights. The morning figure is the more
+  # trustworthy of the two.
+  - trigger:
+      - platform: time_pattern
+        minutes: "/1"
+      - platform: homeassistant
+        event: start
+    binary_sensor:
+      - name: "Dad Quiescent"
+        icon: mdi:sleep
+        state: >
+          {% set mins = states('sensor.dad_activity_30m') | float(-1) * 60 %}
+          {% set limit = states('input_number.dad_quiescence_minutes') | float(2) %}
+          {{ mins >= 0 and mins < limit }}
   # Trigger-based sensors that use now() - update every minute
   - trigger:
       - platform: time_pattern
@@ -230,6 +499,67 @@ template:
           {% endif %}
         icon: mdi:alert-circle
 
+# History stats. Defined in YAML rather than as UI config entries so they are
+# version-controlled and cannot silently go missing - at Gran's, a missing
+# history_stats entity reported 0.0h every day for weeks behind a `| float(0)`
+# fallback and nobody noticed (v1.9).
+sensor:
+  # Rolling 30-minute activity total, in hours. This is the input to
+  # binary_sensor.dad_quiescent, and the reason the sleep model works at all
+  # without a chair sensor. Re-evaluated every minute because now() is templated.
+  - platform: history_stats
+    name: Dad Activity 30m
+    entity_id: binary_sensor.dad_activity_raw
+    state: "on"
+    type: time
+    start: "{{ now() - timedelta(minutes=30) }}"
+    end: "{{ now() }}"
+
+  # Note: there is deliberately no "time up and about" history_stats sensor here.
+  # Measuring it as "time not quiescent" would inherit the loose threshold that
+  # the settled detection needs, and report a number that looks precise while
+  # meaning very little. The summary derives the settled duration from the two
+  # recorded times instead, which is honest about being an estimate.
+  # (Gran v1.9.2 removed a similar figure for the same reason - a summed room
+  # total that crept towards 24 hours.)
+
+  # Per-room hours for yesterday, feeding the summary's room table.
+  - platform: history_stats
+    name: Bedroom Time Yesterday
+    entity_id: binary_sensor.bedroom_occupied
+    state: "on"
+    type: time
+    start: "{{ today_at('00:00') - timedelta(days=1) }}"
+    end: "{{ today_at('00:00') }}"
+  - platform: history_stats
+    name: Shower Room Time Yesterday
+    entity_id: binary_sensor.shower_room_occupied
+    state: "on"
+    type: time
+    start: "{{ today_at('00:00') - timedelta(days=1) }}"
+    end: "{{ today_at('00:00') }}"
+  - platform: history_stats
+    name: Living Room Time Yesterday
+    entity_id: binary_sensor.living_room_occupied
+    state: "on"
+    type: time
+    start: "{{ today_at('00:00') - timedelta(days=1) }}"
+    end: "{{ today_at('00:00') }}"
+  - platform: history_stats
+    name: Conservatory Time Yesterday
+    entity_id: binary_sensor.conservatory_occupied
+    state: "on"
+    type: time
+    start: "{{ today_at('00:00') - timedelta(days=1) }}"
+    end: "{{ today_at('00:00') }}"
+  - platform: history_stats
+    name: Kitchen Time Yesterday
+    entity_id: binary_sensor.kitchen_occupied
+    state: "on"
+    type: time
+    start: "{{ today_at('00:00') - timedelta(days=1) }}"
+    end: "{{ today_at('00:00') }}"
+
 # System Health Sensors (new format for HA 2023.8+)
 command_line:
   - sensor:
@@ -270,3 +600,11 @@ counter:
     initial: 0
     step: 1
     icon: mdi:toilet
+  # Shower room trips between 22:00 and 07:00. Tracked separately from the daily
+  # total because the overnight figure is the one that means something: the
+  # recorder shows a trip on every single night, currently 3-10 of them.
+  dad_night_disturbances:
+    name: Dad Night Disturbances
+    initial: 0
+    step: 1
+    icon: mdi:weather-night

@@ -1,0 +1,6 @@
+# Count the people the living room camera can see (v2.0).
+# Dad said he is lonely; the Reolink AI only reports person yes/no, so counting
+# is done locally on the Pi. Writes /home/massey/ha-config/person_count.json,
+# which Home Assistant reads as sensor.living_room_people.
+*/3 7-22 * * * /home/massey/personcount/venv/bin/python /home/massey/personcount/count_people.py >> /home/massey/personcount/count.log 2>&1
+5 3 * * * : > /home/massey/personcount/count.log

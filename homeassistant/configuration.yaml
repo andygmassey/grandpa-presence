@@ -335,24 +335,22 @@ template:
   - trigger:
       - platform: state
         entity_id:
-          - binary_sensor.gramps_conservatory_motion
           - binary_sensor.gramps_conservatory_person
       - platform: time_pattern
         minutes: "/1"
       - platform: homeassistant
         event: start
     binary_sensor:
+      # v1.9: person only. Raw conservatory motion fired 1,516 times between
+      # midnight and 6am over ten days (25/hour) while the AI person detector
+      # fired zero - glass, shadows and headlights, not Dad.
       - name: "Conservatory Occupied"
         device_class: occupancy
         state: >
           {% set hold = 600 %}
-          {% set m = states.binary_sensor.gramps_conservatory_motion %}
           {% set p = states.binary_sensor.gramps_conservatory_person %}
-          {% set m_on = m is not none and (m.state == 'on'
-             or (m.state == 'off' and (now() - m.last_changed).total_seconds() < hold)) %}
-          {% set p_on = p is not none and (p.state == 'on'
-             or (p.state == 'off' and (now() - p.last_changed).total_seconds() < hold)) %}
-          {{ m_on or p_on }}
+          {{ p is not none and (p.state == 'on'
+             or (p.state == 'off' and (now() - p.last_changed).total_seconds() < hold)) }}
   # Kitchen camera (192.168.1.114). Wired up ahead of the camera being added to
   # Home Assistant - until then both source entities are missing and this stays
   # off, which is harmless everywhere it is used.
@@ -384,6 +382,50 @@ template:
              or (p.state == 'off' and (now() - p.last_changed).total_seconds() < hold)) %}
           {{ m_on or p_on }}
 
+  # v1.9: "up for the day" as a number of minutes, so the statistics platform can
+  # take a MEDIAN of it. An average is the wrong statistic here - one bad day
+  # (or a morning the kitchen camera was down, recorded as 00:00) drags a mean
+  # for a fortnight, which is exactly what went wrong at Gran's. Unavailable on
+  # days with no reading so those days are skipped rather than counted as zero.
+  - trigger:
+      - platform: state
+        entity_id: input_datetime.dad_up_time_prev
+      - platform: homeassistant
+        event: start
+      - platform: time_pattern
+        hours: "/6"
+    sensor:
+      - name: "Dad Up Minutes"
+        unit_of_measurement: "min"
+        state_class: measurement
+        availability: >
+          {{ states('input_datetime.dad_up_time_prev') not in
+             ['unknown', 'unavailable', '', '00:00:00'] }}
+        state: >
+          {% set t = states('input_datetime.dad_up_time_prev') %}
+          {{ t.split(':')[0] | int * 60 + t.split(':')[1] | int }}
+
+  # v1.9: probable company. One man cannot be in two rooms at once, so two
+  # DIFFERENT rooms showing a person simultaneously means a second person.
+  # Person-grade signals only - raw camera motion is far too loose for this.
+  # Validated against history: fires zero times overnight, when he is certainly
+  # alone. Known blind spot: a visitor sitting WITH him in the living room is
+  # one room containing two people, which a yes/no detector cannot see. The
+  # person-count sensor below covers that case when it is available.
+  - binary_sensor:
+      - name: "Dad Company"
+        icon: mdi:account-multiple
+        state: >
+          {% set rooms = [
+               states('binary_sensor.gramps_living_room_person'),
+               states('binary_sensor.gramps_conservatory_person'),
+               states('binary_sensor.gramps_kitchen_person'),
+               states('binary_sensor.shower_room_occupied'),
+               states('binary_sensor.bedroom_occupied') ] %}
+          {% set rooms_busy = rooms | select('eq', 'on') | list | count %}
+          {% set counted = states('sensor.living_room_people') | int(0) %}
+          {{ rooms_busy >= 2 or counted >= 2 }}
+
   # Raw "something is happening in the house" flag - no hold, deliberately.
   # This is the entity sensor.dad_activity_30m measures, so it has to reflect the
   # instantaneous truth; the holds live in the room composites above.
@@ -402,7 +444,6 @@ template:
         state: >
           {{ states('binary_sensor.gramps_living_room_motion') == 'on'
              or states('binary_sensor.gramps_living_room_person') == 'on'
-             or states('binary_sensor.gramps_conservatory_motion') == 'on'
              or states('binary_sensor.gramps_conservatory_person') == 'on'
              or states('binary_sensor.gramps_kitchen_motion') == 'on'
              or states('binary_sensor.gramps_kitchen_person') == 'on'
@@ -524,6 +565,26 @@ sensor:
   # (Gran v1.9.2 removed a similar figure for the same reason - a summed room
   # total that crept towards 24 hours.)
 
+  # v1.9: the "usual time up" the late-rise alert compares against. MEDIAN, not
+  # mean, over a fortnight - robust to the odd very early or missed morning.
+  - platform: statistics
+    name: Dad Up Median
+    entity_id: sensor.dad_up_minutes
+    state_characteristic: median
+    max_age:
+      days: 14
+    sampling_size: 40
+
+  # How much company he had yesterday, for the summary and for spotting a run of
+  # days with nobody in.
+  - platform: history_stats
+    name: Dad Company Yesterday
+    entity_id: binary_sensor.dad_company
+    state: "on"
+    type: time
+    start: "{{ today_at('00:00') - timedelta(days=1) }}"
+    end: "{{ today_at('00:00') }}"
+
   # Per-room hours for yesterday, feeding the summary's room table.
   - platform: history_stats
     name: Bedroom Time Yesterday
@@ -583,6 +644,21 @@ command_line:
       unit_of_measurement: 'errors'
       value_template: "{{ value | int(0) }}"
       scan_interval: 3600
+  # v1.9: how many people the living room camera can actually see. The Reolink
+  # AI only reports person yes/no, so counting is done on the Pi: a helper
+  # grabs a still when a person is detected, runs a local detector, and writes
+  # /config/person_count.json. This reads that file - no API token needed, and
+  # nothing leaves the house. Reports 'not_running' until the helper is live.
+  - sensor:
+      name: Living Room People
+      command: "cat /config/person_count.json"
+      value_template: "{{ value_json.count | default(0) }}"
+      json_attributes:
+        - taken
+        - state
+        - confidence
+      scan_interval: 60
+
   - sensor:
       name: Deepgram Balance
       command: !secret deepgram_balance_cmd
@@ -601,6 +677,13 @@ counter:
     initial: 0
     step: 1
     icon: mdi:toilet
+  # Distinct periods with someone else in the house, reset at noon with the rest.
+  dad_company_periods:
+    name: Dad Company Periods
+    initial: 0
+    step: 1
+    icon: mdi:account-multiple
+
   # Shower room trips between 22:00 and 07:00. Tracked separately from the daily
   # total because the overnight figure is the one that means something: the
   # recorder shows a trip on every single night, currently 3-10 of them.

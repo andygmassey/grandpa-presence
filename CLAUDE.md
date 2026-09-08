@@ -724,3 +724,214 @@ recurring 2FA expiry - but the Pi cannot hear the sensor: a 15-second BLE scan
 found 10 devices and the sensor's MAC (`B4:89:31:66:B9:87`) was not among them.
 It would need a Bluetooth proxy (e.g. an ESPHome device) near the shower room
 first. Worth considering if the cloud auth expiry becomes annoying again.
+
+### 2026-09-08: September Review - Kitchen-Based Rise, Camera Blackout, Person Counting (v2.0)
+
+Triggered by Andy: "we often get Dad - Late Getting Up emails a while after he
+has been up for a while", plus a request to record when he has company (he has
+said he is lonely). Full analysis artefact:
+https://claude.ai/code/artifact/efde2996-75d6-42cd-91d9-188f31718d95
+
+#### THE v1.8 METRIC ERROR - read this before touching the settled logic
+
+**I calibrated on one metric and shipped another.** The v1.8 backtest counted
+*minutes containing any activity*. The sensor actually deployed,
+`sensor.dad_activity_30m` built on `history_stats`, measures *seconds the source
+was ON, summed*. Dad's cameras fire in bursts with a **median duration of 4.8
+seconds** (p90 12.8s), so the two differ by roughly 10x.
+
+Measured on the same half-hours:
+
+| Half-hour | Live sensor (mins ON) | Backtest (mins w/ activity) | Live sensor said |
+|-----------|----------------------|------------------------------|------------------|
+| Sat 08:37, he is up | 0.6 | 12 / 30 | "settled" |
+| Sat 16:37, afternoon | 0.9 | 13 / 30 | "settled" |
+| Sun 03:37, fast asleep | 10.6 | 20 / 30 | "awake" |
+| Sun 00:37, fast asleep | 3.0 | 28 / 30 | "settled" |
+
+The live metric **reads higher at 3am than at 8:30am**. It is not measuring
+wakefulness at all. Consequences: `dad_quiescent` sat on "settled" nearly all
+day, the chair "up for the day" rule (30 unbroken minutes of non-settled) rarely
+completed, and the Late Rise alert - which only fired *while he still looked
+settled* - went off mid-morning on a man who had been up for hours.
+
+Recorded "up" vs. when he actually went to the kitchen:
+
+| Day | First kitchen activity | System recorded | Late by |
+|-----|------------------------|-----------------|---------|
+| Sat 29 Aug | 09:00 | 11:18 | 2h 18m |
+| Wed 02 Sep | 08:43 | 11:22 | 2h 39m |
+| Thu 03 Sep | 07:50 | never recorded | - |
+| Sat 05 Sep | 08:50 | never recorded | - |
+| Mon 07 Sep | camera dead | 11:13 | - |
+
+**Rule going forward: a backtest must compute EXACTLY what the deployed sensor
+computes.** If the backtest and the sensor are different code, they are
+different metrics. `scripts/backtest_sleep.py` still measures minutes-with-
+activity and is therefore NOT a valid model of `sensor.dad_activity_30m`.
+
+#### Why there is no rate-based fix
+
+Both replacement metrics were tested against history and both fail:
+
+- Event counts: overnight 50-65 per half hour vs. daytime 17-89. No separation,
+  because he sleeps in the living room so the camera sees him all night.
+- Out-of-chair activity (kitchen/shower/conservatory-person/bedroom, measured
+  exactly as history_stats would): night median 0.00 min, **day median 0.20 min**.
+  No separation either, because he sits still most of the day as well.
+
+`dad_activity_raw`, `dad_activity_30m` and `dad_quiescent` were therefore LEFT
+ALONE rather than re-tuned to another number that would not work. The settled
+time remains a rough estimate and is labelled as such. Discrete routine events
+are the only reliable markers for Dad, which is what v2.0 uses.
+
+#### Up for the day is now the kitchen (`dad_detect_up_kitchen`)
+
+First kitchen activity over 10 days: **07:50, 08:09, 08:11, 08:41, 08:43, 08:43,
+08:50, 09:00, 09:05** - nine mornings out of ten, and **zero** firings between
+midnight and 6am. He gets up and makes breakfast.
+
+The chair and bedroom paths are kept as fallbacks; they only fire if the kitchen
+path has not already set `dad_up_time`, so a morning the kitchen camera is down
+still produces an answer.
+
+#### Late Rise alert rewritten
+
+| | Was | Now |
+|---|-----|-----|
+| Compared against | mean (`dad_avg_up_time`) | **median** (`sensor.dad_up_median`, 14 days) |
+| Margin | +45 min | **+90 min** |
+| Window | 05:00-12:00 | 06:00-13:00 |
+| Also required | `dad_quiescent` still on (miscalibrated) | **nothing has moved for 60 min** |
+
+The last condition is the important one: if he is moving, he is fine, whatever
+any derived sensor thinks. Note `sensor.dad_up_median` reads 11:13 immediately
+after this change because it is the median of the OLD broken times - it degrades
+safely (alert threshold too late rather than too early) and self-corrects over
+a fortnight as real kitchen-based times accumulate.
+
+#### THE KITCHEN CAMERA DIES EVERY NIGHT
+
+Offline **51.8% of the last 10 days**, 13 outages, every one starting at dusk
+(19:33-19:55) and ending at first light (06:34-07:33). One outage ran 34.5 hours.
+The living room and conservatory cameras were up **100%** of the same period, so
+it is not the network.
+
+This is the identical failure Gran's cameras had in July 2026: the IR
+illuminator roughly doubles the current draw at the switch to night vision and
+browns out a tired 5V supply.
+
+- `dad_kitchen_camera_ir_off` turns `switch.gramps_kitchen_infrared_lights_in_night_mode`
+  off whenever the camera reconnects, at 18:30 daily, and at HA start. Costs
+  nothing - the camera is dead all night as things stand.
+- **If it now survives the night, the power supply is confirmed. Replace it at
+  Christmas.** If it still dies, force `select.gramps_kitchen_day_night_mode`
+  to `color`.
+
+**And no alert fired for three weeks**, because `dad_camera_offline_alert` was
+written in August before the kitchen camera existed and only watched the other
+two. The kitchen camera is now in its trigger list and in the alert body.
+
+#### Conservatory phantom motion (safety)
+
+`binary_sensor.gramps_conservatory_motion` fired **1,516 times between midnight
+and 6am** over ten days (25/hour) while `gramps_conservatory_person` fired
+**zero** in the same hours. Glass, shadows, headlights - not Dad.
+
+Those phantom events fed `dad_last_activity`, which meant the overnight "no
+movement anywhere" alert - the one thing between a collapse in the chair and
+morning - was being continuously reassured. Raw conservatory motion is now
+removed from `dad_activity_raw`, `dad_track_last_activity`,
+`dad_track_sustained_activity`, both no-activity alert suppressions, and the
+`conservatory_occupied` composite. The camera's **person** detection is used
+instead. Motion is still used for `dad_motion_snapshot_conservatory` only.
+
+#### Company detection (loneliness)
+
+Two layers, because one alone is not enough:
+
+1. **Two rooms at once** (`binary_sensor.dad_company`): one man cannot be in two
+   rooms simultaneously, so two different rooms showing a person means a second
+   person. Person-grade signals only. Validated against history: **zero
+   overnight firings**, which is the control that says the method is sound.
+   Structural blind spot: a visitor sitting WITH him in the living room is one
+   room containing two people, which a yes/no detector cannot see.
+2. **Local person counting** (`sensor.living_room_people`), which covers exactly
+   that blind spot - see below.
+
+`counter.dad_company_periods` counts distinct visits (reset at noon),
+`sensor.dad_company_yesterday` gives hours, and the daily summary reports either
+the minutes of company or a plain "No company detected".
+
+**Measured reality over 10 days: no sustained company on any day.** Candidate
+two-room overlaps were all 5-7 minutes, which is the length of Dad walking from
+the kitchen to his chair, and requiring 10 minutes found nothing at all.
+
+#### Local person counting - how it works
+
+The Reolink AI reports person yes/no with no count, and the camera cannot count
+natively (checked: only `ai_person_sensitivity`, no count entity). Counting is
+therefore done on the Pi. **No hardware, no one at the house needed.**
+
+| Piece | Location |
+|-------|----------|
+| venv (onnxruntime 1.29, Pillow, numpy) | `~/personcount/venv` |
+| Model: SSD-MobileNetV1, ONNX Model Zoo, 29MB | `~/personcount/ssd_mobilenet.onnx` |
+| Counter script | `~/personcount/count_people.py` |
+| Output, read by HA | `~/ha-config/person_count.json` -> `sensor.living_room_people` |
+| Schedule | cron, every 3 min, 07:00-22:59 |
+
+- **Nothing leaves the house.** The frame is fetched over the LAN, inference is
+  local, and the still is deleted immediately. No image is stored or transmitted.
+- **No API token needed** - the script writes a JSON file into the HA config
+  directory and a `command_line` sensor reads it.
+- Credentials are read from `secrets.yaml` at runtime, never hardcoded.
+- **A failure writes `state: "error"`, not a silent zero** - "camera unreachable"
+  and "nobody there" must not print identically.
+- **Television guard:** a person on the TV is still a person to a detector.
+  `MIN_BOX_HEIGHT = 0.22` ignores any detection shorter than 22% of frame
+  height. Raise it if the count reacts to the telly.
+- Runtime ~11.5s per run (mostly the ffmpeg grab), about 1.6% of the Pi.
+
+**Validation:** a zero from a detector and a broken detector print identically,
+so the pipeline was proved with an independent positive control - the standard
+YOLO test image, known to contain people, returns 2 detections at 0.98/0.89
+confidence with the size filter applied. The live camera returning 0 at the same
+moment that Reolink's own AI also reported no person is therefore agreement, not
+failure. **It has not yet registered a real person; confirm it counts 1 when Dad
+is in his chair before trusting a 2.**
+
+#### Other findings
+
+- `~/watchdog.sh` exists and is executable on BOTH Pis but is scheduled
+  **nowhere** - not user cron, not root cron, not systemd. Deliberately left
+  unscheduled: all containers on both Pis run `restart: unless-stopped`, so
+  Docker already covers the case the watchdog was written for.
+- Both Pis healthy: disk 52-53%, CPU 34.6C (Gran) / 48.5C (Dad), Gran up 7 days,
+  Dad up 35 days.
+
+#### Gotchas learned this session
+
+- **iCloud eviction produces a FALSE ZERO.** The Gran repo's YAML files were
+  evicted (`ls` showed correct sizes, `md5` read them as empty and reported a
+  bogus repo/Pi mismatch). Check `find . -flags +dataless` before believing any
+  empty result under `~/Documents`; `brctl download <dir>` materialises them.
+- **The recorder lags a restart.** New entities can be absent from `states_meta`
+  for a minute or two after HA restarts and then appear. Do not conclude a
+  template failed to load without re-checking, or reading the log for an actual
+  error.
+- **`zsh` does not word-split unquoted variables.** `set -- $var` silently
+  produced an empty hostname and an ssh failure that looked like a host-key
+  problem.
+- A `sensor:` key appears many times in these configs (nested under `template:`
+  blocks). Anchoring an edit on `sensor:` alone matches 9 places, and adding a
+  second top-level `template:` key would silently drop the first one.
+
+#### Still outstanding (Christmas, needs someone at the house)
+
+1. **Presence sensor at Dad's chair** - makes settled/up measured rather than
+   estimated. Still the highest-value item.
+2. **Front door contact sensor** (~£15) - the reliable answer to "did anyone
+   visit", which no camera method fully solves.
+3. **Kitchen camera power supply** - if IR-off does not cure the nightly death.
+4. **Rotate the shared camera password** - outstanding since 14 August.

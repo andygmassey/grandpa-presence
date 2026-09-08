@@ -1,5 +1,13 @@
 """Replay the v1.8 settled/up logic over recorded history.
 
+WARNING (v2.0, 2026-09-08): this script counts MINUTES CONTAINING ACTIVITY.
+sensor.dad_activity_30m, which it is supposed to model, uses history_stats and
+measures SECONDS THE SOURCE WAS ON, SUMMED. Dad's cameras fire in ~4.8 second
+bursts, so the two differ by roughly 10x. Calibrating on this script and
+deploying that sensor is exactly the error that made the Late Rise alert fire on
+a man who had been up for hours. Do not use this to choose a live threshold
+unless you first make it compute what the sensor computes.
+
 Rebuilds binary_sensor.dad_activity_raw minute by minute, derives the 30-minute
 rolling total that sensor.dad_activity_30m computes, and applies the same
 thresholds the automations use. Use it to check a parameter change before

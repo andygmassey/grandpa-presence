@@ -28,9 +28,6 @@
       entity_id: binary_sensor.gramps_living_room_motion
       to: 'on'
     - platform: state
-      entity_id: binary_sensor.gramps_conservatory_motion
-      to: 'on'
-    - platform: state
       entity_id: binary_sensor.gramps_kitchen_motion
       to: 'on'
     # Camera AI person detection
@@ -69,9 +66,6 @@
       conditions:
         - condition: state
           entity_id: binary_sensor.gramps_living_room_motion
-          state: 'on'
-        - condition: state
-          entity_id: binary_sensor.gramps_conservatory_motion
           state: 'on'
         - condition: state
           entity_id: binary_sensor.gramps_kitchen_motion
@@ -193,7 +187,6 @@
       value_template: >
         {{ states('binary_sensor.gramps_living_room_motion') != 'on'
            and states('binary_sensor.gramps_living_room_person') != 'on'
-           and states('binary_sensor.gramps_conservatory_motion') != 'on'
            and states('binary_sensor.gramps_conservatory_person') != 'on'
            and states('binary_sensor.gramps_kitchen_motion') != 'on'
            and states('binary_sensor.gramps_kitchen_person') != 'on'
@@ -229,7 +222,7 @@
               <tr><td style="padding: 8px; border: 1px solid #ddd;">📺 Living Room</td>
                   <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Motion' if states('binary_sensor.gramps_living_room_motion') == 'on' else 'Clear' }}</td></tr>
               <tr><td style="padding: 8px; border: 1px solid #ddd;">🌿 Conservatory</td>
-                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Motion' if states('binary_sensor.gramps_conservatory_motion') == 'on' else 'Clear' }}</td></tr>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Someone there' if states('binary_sensor.gramps_conservatory_person') == 'on' else 'Clear' }}</td></tr>
             </table>
             <p style="color: #d9534f; font-weight: bold;">Please check on him.</p>
     - delay:
@@ -262,7 +255,6 @@
       value_template: >
         {{ states('binary_sensor.gramps_living_room_motion') != 'on'
            and states('binary_sensor.gramps_living_room_person') != 'on'
-           and states('binary_sensor.gramps_conservatory_motion') != 'on'
            and states('binary_sensor.gramps_conservatory_person') != 'on'
            and states('binary_sensor.gramps_kitchen_motion') != 'on'
            and states('binary_sensor.gramps_kitchen_person') != 'on'
@@ -450,6 +442,11 @@
                   <td style="padding: 8px; border: 1px solid #ddd;">{{ states('sensor.bedroom_time_yesterday') | float(0) | round(1) }} hrs</td></tr>
               <tr><td style="padding: 8px; border: 1px solid #ddd;">🚿 Shower room visits</td>
                   <td style="padding: 8px; border: 1px solid #ddd;">{{ states('input_number.dad_bathroom_visits_yesterday') | int(0) }}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">👥 Company</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">
+                    {%- set mins = (states('sensor.dad_company_yesterday') | float(0) * 60) | round | int %}
+                    {%- if mins > 0 %}{{ mins }} min with someone else in the house
+                    {%- else %}<span style="color: #b06a00;">No company detected</span>{% endif %}</td></tr>
             </table>
 
             <h3>🔋 Sensor Batteries</h3>
@@ -861,43 +858,55 @@
 - id: 'dad_late_wake_alert'
   alias: 'Dad - Late Rise Alert'
   mode: single
+  # v1.9 rewrite. The old version compared against a MEAN and required
+  # binary_sensor.dad_quiescent to still read 'settled' - and because that sensor
+  # was miscalibrated (see v1.9 notes), it read 'settled' while he was up, so the
+  # alert went off mid-morning on a man who had been pottering about since 08:43.
+  #
+  # Now: fire only if he has not been recorded as up, it is well past his usual
+  # time by the MEDIAN, and nothing anywhere has moved for an hour. That last
+  # condition is the important one - if he is moving, he is fine, whatever any
+  # derived sensor thinks.
   trigger:
-    - platform: template
-      value_template: >
-        {% set avg_time = states('input_datetime.dad_avg_up_time') %}
-        {% if avg_time not in ['unknown', 'unavailable', '', '00:00:00'] %}
-          {% set avg_parts = avg_time.split(':') %}
-          {% set avg_mins = avg_parts[0]|int * 60 + avg_parts[1]|int + 45 %}
-          {% set current_mins = now().hour * 60 + now().minute %}
-          {{ current_mins >= avg_mins and current_mins <= avg_mins + 60 }}
-        {% else %}
-          false
-        {% endif %}
+    - platform: time_pattern
+      minutes: "/15"
   condition:
     - condition: state
       entity_id: input_boolean.dad_monitoring_enabled
       state: 'on'
-    # Don't alert if Xiaomi cloud is offline
     - condition: state
       entity_id: input_boolean.xiaomi_cloud_available
       state: 'on'
     - condition: time
-      after: '05:00:00'
-      before: '12:00:00'
-    # Still settled - either visibly in bed, or still below the movement
-    # threshold in the chair
-    - condition: or
-      conditions:
-        - condition: state
-          entity_id: binary_sensor.bedroom_occupied
-          state: 'on'
-        - condition: state
-          entity_id: binary_sensor.dad_quiescent
-          state: 'on'
-    # Only if he hasn't been recorded as up today. dad_up_time is zeroed at noon.
+      after: '06:00:00'
+      before: '13:00:00'
+    # Not already recorded as up today. dad_up_time is zeroed at noon.
     - condition: template
       value_template: >
         {{ states('input_datetime.dad_up_time') in ['unknown', 'unavailable', '', '00:00:00'] }}
+    # At least 90 minutes past his usual time. Median of the last fortnight,
+    # falling back to the old mean only while the median is still filling up.
+    - condition: template
+      value_template: >
+        {% set med = states('sensor.dad_up_median') | float(-1) %}
+        {% if med < 0 %}
+          {% set avg = states('input_datetime.dad_avg_up_time') %}
+          {% if avg in ['unknown', 'unavailable', '', '00:00:00'] %}
+            {% set med = 9 * 60 %}
+          {% else %}
+            {% set med = avg.split(':')[0] | int * 60 + avg.split(':')[1] | int %}
+          {% endif %}
+        {% endif %}
+        {{ (now().hour * 60 + now().minute) >= (med + 90) }}
+    # And nothing at all has moved for an hour
+    - condition: template
+      value_template: >
+        {% set last = states('input_datetime.dad_last_activity') %}
+        {% if last in ['unknown', 'unavailable', ''] %}
+          false
+        {% else %}
+          {{ (as_timestamp(now()) - (as_timestamp(last) | default(0))) > 3600 }}
+        {% endif %}
   action:
     - service: notify.email_family
       data:
@@ -933,6 +942,7 @@
       entity_id:
         - camera.gramps_living_room_fluent
         - camera.gramps_conservatory_fluent
+        - camera.gramps_kitchen_fluent
       to: 'unavailable'
       for: '00:30:00'
   condition:
@@ -970,6 +980,8 @@
                   <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Offline' if states('camera.gramps_living_room_fluent') == 'unavailable' else 'Online' }}</td></tr>
               <tr><td style="padding: 8px; border: 1px solid #ddd;">🌿 Conservatory</td>
                   <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Offline' if states('camera.gramps_conservatory_fluent') == 'unavailable' else 'Online' }}</td></tr>
+              <tr><td style="padding: 8px; border: 1px solid #ddd;">🍳 Kitchen</td>
+                  <td style="padding: 8px; border: 1px solid #ddd;">{{ 'Offline' if states('camera.gramps_kitchen_fluent') == 'unavailable' else 'Online' }}</td></tr>
             </table>
             <p>Usually a power cycle at the camera fixes it. Check the plug before anything else.</p>
 
@@ -1385,6 +1397,9 @@
     - service: counter.reset
       target:
         entity_id: counter.dad_night_disturbances
+    - service: counter.reset
+      target:
+        entity_id: counter.dad_company_periods
     - service: input_datetime.set_datetime
       target:
         entity_id: input_datetime.dad_settled_time
@@ -1598,3 +1613,127 @@
             </ul>
             <p>Current bedroom status: {{ states('sensor.xiaomi_03_85df_occupancy_sensor') }}</p>
             <p><em>This recovery notification is rate-limited to once per 24 hours.</em></p>
+
+# -----------------------------------------------------
+# UP FOR THE DAY - kitchen first (v1.9)
+#
+# Measured over 10 days: first kitchen activity lands between 07:50 and 09:05 on
+# nine mornings out of ten, with ZERO firings between midnight and 6am. He gets
+# up and makes breakfast. That is a far better "up for the day" than anything
+# inferred from movement rates, which is what the chair path below was doing -
+# recording 11:22 on a morning he was in the kitchen at 08:43.
+#
+# The chair and bedroom paths are kept as fallbacks and will only fire if this
+# one has not already set the time, so a night the kitchen camera is down still
+# produces an answer.
+# -----------------------------------------------------
+- id: 'dad_detect_up_kitchen'
+  alias: 'Dad - Detect Up For The Day (kitchen)'
+  mode: single
+  trigger:
+    - platform: state
+      entity_id:
+        - binary_sensor.gramps_kitchen_motion
+        - binary_sensor.gramps_kitchen_person
+      to: 'on'
+  condition:
+    - condition: time
+      after: '05:00:00'
+      before: '12:00:00'
+    - condition: template
+      value_template: >
+        {{ states('input_datetime.dad_up_time') in ['unknown', 'unavailable', '', '00:00:00'] }}
+  action:
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_up_time
+      data:
+        time: "{{ now().strftime('%H:%M:00') }}"
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.dad_avg_up_time
+      data:
+        time: >
+          {% set current = now().hour * 60 + now().minute %}
+          {% set avg_time = states('input_datetime.dad_avg_up_time') %}
+          {% if avg_time in ['unknown', 'unavailable', '', '00:00:00'] %}
+            {{ '%02d:%02d:00' | format(current // 60, current % 60) }}
+          {% else %}
+            {% set avg_parts = avg_time.split(':') %}
+            {% set avg_mins = avg_parts[0]|int * 60 + avg_parts[1]|int %}
+            {% set new_avg = (avg_mins * 0.8 + current * 0.2) | int %}
+            {{ '%02d:%02d:00' | format(new_avg // 60, new_avg % 60) }}
+          {% endif %}
+
+# -----------------------------------------------------
+# KITCHEN CAMERA - keep the infrared illuminator off (v1.9)
+#
+# The kitchen camera died at dusk and stayed dead till first light on 13 of the
+# last 13 nights - offline 51.8% of the time. Same failure Gran's cameras had in
+# July: the IR illuminator roughly doubles the current draw at the switch to
+# night vision and browns out a tired 5V supply. The other two cameras, same
+# network, were up 100% of the same period.
+#
+# Turning IR off costs nothing while the camera is dead all night anyway. If it
+# now survives the night, the power supply is confirmed as the cause and wants
+# replacing on the Christmas visit.
+# -----------------------------------------------------
+- id: 'dad_kitchen_camera_ir_off'
+  alias: 'Dad - Keep Kitchen Camera IR Off'
+  mode: single
+  trigger:
+    # whenever it comes back from an outage
+    - platform: state
+      entity_id: camera.gramps_kitchen_fluent
+      from: 'unavailable'
+    # and re-assert before dusk, and after a restart
+    - platform: time
+      at: '18:30:00'
+    - platform: homeassistant
+      event: start
+  condition:
+    - condition: template
+      value_template: >
+        {{ states('switch.gramps_kitchen_infrared_lights_in_night_mode')
+           not in ['unknown', 'unavailable'] }}
+  action:
+    - delay: '00:00:30'
+    - service: switch.turn_off
+      target:
+        entity_id: switch.gramps_kitchen_infrared_lights_in_night_mode
+
+# -----------------------------------------------------
+# COMPANY - someone else in the house (v1.9)
+#
+# Dad has said he is lonely, so this records when he has company rather than
+# only when he is alone. Two DIFFERENT rooms showing a person at the same time
+# means a second person, since he cannot be in two places at once. Validated
+# against history: zero firings overnight, when he is certainly alone.
+#
+# Honest limit: a visitor sitting WITH him in the living room is one room with
+# two people in it, which a yes/no person detector cannot see. sensor.
+# living_room_people (local person counting on the Pi) covers that case and is
+# folded into binary_sensor.dad_company.
+#
+# Five minutes minimum, so walking slowly from the kitchen to his chair does not
+# read as a visitor.
+# -----------------------------------------------------
+- id: 'dad_company_detected'
+  alias: 'Dad - Log Company'
+  mode: single
+  trigger:
+    - platform: state
+      entity_id: binary_sensor.dad_company
+      to: 'on'
+      for: '00:05:00'
+  action:
+    - service: counter.increment
+      target:
+        entity_id: counter.dad_company_periods
+    - service: logbook.log
+      data:
+        name: "Dad - company"
+        message: >
+          Someone else appears to be in the house (started
+          {{ (as_timestamp(now()) - 300) | timestamp_custom('%H:%M') }})
+        entity_id: binary_sensor.dad_company

@@ -903,10 +903,12 @@ is in his chair before trusting a 2.**
 
 #### Other findings
 
-- `~/watchdog.sh` exists and is executable on BOTH Pis but is scheduled
-  **nowhere** - not user cron, not root cron, not systemd. Deliberately left
-  unscheduled: all containers on both Pis run `restart: unless-stopped`, so
-  Docker already covers the case the watchdog was written for.
+- `~/watchdog.sh` is scheduled on **Gran's** Pi (every 5 min, alongside
+  `camwatch.sh` every minute) but **not** on Dad's. Left unscheduled on Dad
+  deliberately: all containers on both Pis run `restart: unless-stopped`, so
+  Docker already covers the case it was written for. (An earlier note here said
+  it was unscheduled on both - that was wrong; Dad's crontab was empty, Gran's
+  was not, and I only checked the count.)
 - Both Pis healthy: disk 52-53%, CPU 34.6C (Gran) / 48.5C (Dad), Gran up 7 days,
   Dad up 35 days.
 
@@ -935,3 +937,54 @@ is in his chair before trusting a 2.**
    visit", which no camera method fully solves.
 3. **Kitchen camera power supply** - if IR-off does not cure the nightly death.
 4. **Rotate the shared camera password** - outstanding since 14 August.
+
+### 2026-09-09: Push watchdog - closing the silent-failure hole (v2.1)
+
+The 9 Sep email outage exposed the real gap: **both houses generated their
+alerts correctly and threw them away, and nothing said so.** A single delivery
+channel cannot report its own failure. Cross-monitoring between the two Pis
+would not have helped either - both app passwords died together, so neither
+could have emailed about the other.
+
+`~/healthcheck.py` on both Pis, hourly at :17, alerts by **push (ntfy.sh), not
+email**, so it works precisely when email is what has broken.
+
+| Check | Catches |
+|-------|---------|
+| Gmail auth (login then quit, sends nothing) | the 9 Sep failure - a revoked app password |
+| Home Assistant answering on :8123 | HA wedged but container up |
+| all three containers running | a crashed service |
+| any sensor activity in the last 12h | a silent sensor path, which is as bad as a silent alert |
+| disk under 85% | slow death |
+
+- Writes `health.json` into the HA config dir for a dashboard card (not yet wired
+  to one - worth doing).
+- Re-alerts at most once per 6 hours per distinct problem, and sends a single
+  "back to normal" when it clears.
+- Topic is in `~/.ntfy_topic` (chmod 600) on each Pi. It is a random 20-hex-char
+  topic; ntfy topics are public to anyone who knows the name, so messages are
+  kept operational ("gramps: email is dead") with no personal or health detail.
+- Subscribe: the ntfy app (iOS/Android), add the topic. No account needed.
+
+**Not covered:** if a Pi loses power or internet entirely it cannot push, so
+silence still means nothing. A dead-man's-switch (healthchecks.io, free, expects
+a periodic ping and shouts when it stops) is the second layer - reachable from
+both Pis, tested 9 Sep, not yet set up.
+
+#### Credential rotation helpers
+
+Because credentials must never pass through an agent, each Pi has a script the
+human runs. Both prompt with hidden input, TEST against the provider before
+writing anything, back up first, and restart HA:
+
+| Script | Where | For |
+|--------|-------|-----|
+| `~/update_smtp_password.py` | Dad's Pi | `smtp_password` in secrets.yaml |
+| `~/update_gran_smtp.py` | Gran's Pi | the SMTP **config entry** (stops HA, edits .storage, starts) |
+| `~/rotate_deepseek_key.py` | Mac Mini | DeepSeek key across all hr016 configs, shreds stale backups |
+
+#### Keep one app password per system
+
+The 9 Sep revocation killed the two Pi passwords but NOT the Mac Mini's, which
+uses a different one shared across six projects and kept working. That
+separation is why the Mini survived. Do not consolidate them.

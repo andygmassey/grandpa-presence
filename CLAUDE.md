@@ -988,3 +988,27 @@ writing anything, back up first, and restart HA:
 The 9 Sep revocation killed the two Pi passwords but NOT the Mac Mini's, which
 uses a different one shared across six projects and kept working. That
 separation is why the Mini survived. Do not consolidate them.
+
+#### v2.1 verification: the push channel is CONFIRMED WORKING (9 Sep 2026, 21:42 HKT)
+
+Test pushes sent from **both Pis** - the exact path a real alert takes, using the
+same `~/.ntfy_topic` file the watchdog reads - were received on Andy's phone.
+HTTP 200 from ntfy on both, both confirmed server-side, both delivered. The
+alert channel is proven end to end, not merely assumed.
+
+**Gotcha: a scheduled cloud routine CANNOT reach ntfy.sh.** A one-shot cloud
+routine was created to re-test the channel at 21:00. It fired on time but its
+curl failed:
+
+```
+ntfy.sh:443 - connect_rejected
+(the egress proxy denied the CONNECT (organization policy))
+```
+
+Cloud agent sandboxes block outbound connections to ntfy.sh at the egress proxy.
+So **cloud routines cannot be used to test or send to this channel** - only the
+Pis themselves, or a local machine, can. Do not build monitoring that depends on
+a cloud routine reaching an arbitrary external host; check egress first.
+
+The watchdog itself is unaffected: it runs on the Pis, which have unrestricted
+outbound access (verified: both reached ntfy.sh and healthchecks.io).

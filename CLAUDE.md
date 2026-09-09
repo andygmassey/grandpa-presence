@@ -1012,3 +1012,39 @@ a cloud routine reaching an arbitrary external host; check egress first.
 
 The watchdog itself is unaffected: it runs on the Pis, which have unrestricted
 outbound access (verified: both reached ntfy.sh and healthchecks.io).
+
+#### v2.2: dead man's switch - the two houses watch each other
+
+The watchdog could not cover its own worst case: a Pi that loses power or
+internet cannot push, so silence from it meant nothing.
+
+Solved without any third-party signup, because the two houses are genuinely
+independent - separate addresses, separate internet connections (Dad
+192.168.1.x, Gran 192.168.0.x) - and each Pi can reach the other's Home
+Assistant over Tailscale. So each now checks the other hourly and pushes on its
+behalf:
+
+- Requires **two consecutive misses (~2 hours)** before alerting, so a restart or
+  a brief blip does not cry wolf.
+- If the *reporting* Pi is the one that lost internet, it simply cannot push and
+  stays silent - no false alarm. The other Pi raises it instead.
+
+**Verified by drill, not assumed** (9 Sep 2026, 22:07): with the peer address
+pointed at an unroutable IP and state isolated, run 1 (one miss) correctly
+stayed quiet and run 2 (two misses) fired and the push reached the phone.
+
+**Optional external layer, drop-in:** put a healthchecks.io ping URL in
+`~/.healthchecks_url` on either Pi and it is pinged on every healthy run; if the
+pings stop, healthchecks.io alerts independently of both houses. No code change
+needed - the file simply has to exist. This covers the only remaining case:
+**both** houses down simultaneously, which peer monitoring cannot see.
+
+Coverage now:
+
+| Failure | Caught by |
+|---------|-----------|
+| Email credential revoked | local watchdog, pushes |
+| HA wedged / container dead / disk full | local watchdog, pushes |
+| Sensors silent 12h+ | local watchdog, pushes |
+| One house loses power or internet | **the other house** |
+| Both houses down at once | healthchecks.io, if the URL file is added |

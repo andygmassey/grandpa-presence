@@ -1048,3 +1048,49 @@ Coverage now:
 | Sensors silent 12h+ | local watchdog, pushes |
 | One house loses power or internet | **the other house** |
 | Both houses down at once | healthchecks.io, if the URL file is added |
+
+### 2026-09-10: Gran lost every alert path, and the watchdog did not notice (v2.3)
+
+Andy: "I'm getting Dad's daily alert emails, but not Gran's."
+
+**Reconfiguring Gran's SMTP config entry silently removed the legacy
+`notify.email_andy` SERVICE.** All 14 automation call sites failed with
+`Service not found: Action notify.email_andy not found` - the daily summary, the
+late-wake alert, both no-activity alerts, the morning check, bathroom extended
+presence, low battery and every system alert. Gran had **no working alert path
+at all** from the reconfigure on 9 Sep until 12:34 on 10 Sep.
+
+**The fix was a restart.** Reconfiguring reloads the entry but does not
+re-register the legacy service; a full HA restart does. **After reconfiguring
+any SMTP entry, restart HA and verify the service** rather than assuming.
+
+#### Two traps worth remembering
+
+1. **Legacy notify services are NOT entities.** Looking for `notify.email_andy`
+   in the entity registry or `states_meta` finds nothing even when it exists -
+   Dad's working `notify.email_family` does not appear either. The only reliable
+   test is functional: call it and see. A temporary automation on a
+   `time_pattern` trigger, then check the log, works and needs no API token.
+2. **The YAML `notify:` block added here does NOT initialise** ("Failed to
+   initialize notification service smtp") because an SMTP config entry already
+   exists. Dad has the identical block and the identical harmless error - on
+   both machines the working service comes from the **config entry**, not the
+   YAML. The block is inert; it is kept only for parity with Dad and as a
+   documented dead end so nobody re-derives this.
+
+#### The watchdog gap this exposed
+
+`healthcheck.py` reported **healthy** the entire time every alert in the house
+was dead, because it tested that the Gmail credential **authenticated**.
+Authenticating is not delivering. It now also greps HA's own log for missing
+notify services and reports:
+
+> ALERTS CANNOT BE DELIVERED - Home Assistant reports a missing notify service,
+> so alerts are being generated and discarded
+
+Verified against a known-bad log line rather than assumed - the live log reads
+clean only because HA rotates it on restart.
+
+**General lesson: test the layer that actually fails.** Two of the three
+incidents this week were silent alert-delivery failures that every existing
+check called healthy.

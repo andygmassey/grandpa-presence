@@ -91,6 +91,23 @@ try:
 except Exception as e:
     problems.append("could not read the recorder (%s)" % type(e).__name__)
 
+# 4b. Can the alerts actually be DELIVERED?
+# On 10 Sep 2026 Gran's notify.email_andy service vanished after an SMTP config
+# entry was reconfigured. All 14 automations failed with "Service not found" -
+# every alert in that house was dead - and this watchdog reported healthy,
+# because it only tested that the CREDENTIAL authenticated. Authenticating is
+# not delivering. This reads HA's own log for delivery failures.
+LOGF = CFG + "/home-assistant.log"
+try:
+    if os.path.exists(LOGF):
+        recent = sh("sudo tail -n 4000 %s | grep -iE 'Service not found|not found for call_service' "
+                    "| grep -i notify | tail -3" % LOGF)
+        if recent:
+            problems.append("ALERTS CANNOT BE DELIVERED - Home Assistant reports a missing notify "
+                            "service, so alerts are being generated and discarded")
+except Exception:
+    pass
+
 # 5. disk
 try:
     pct = int(sh("df / | awk 'NR==2{gsub(/%/,\"\"); print $5}'"))

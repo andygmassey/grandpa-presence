@@ -937,6 +937,14 @@
 - id: 'dad_camera_offline_alert'
   alias: 'Dad - Camera Offline Alert'
   mode: single
+  # v2.4: a state trigger with 'for:' fires only on a TRANSITION. The kitchen
+  # camera was ALREADY unavailable when it was added to this list on 8 Sep, so no
+  # transition ever happened and this alert never fired once - the camera sat
+  # dead from 6 Sep 19:39 for four days and nobody was told. Same bug class as
+  # v1.6.1 and the v1.8 settled/up triggers, reintroduced here.
+  #
+  # The time_pattern safety net re-checks every 30 minutes regardless of
+  # transitions, so a camera that is already down still gets reported.
   trigger:
     - platform: state
       entity_id:
@@ -945,6 +953,8 @@
         - camera.gramps_kitchen_fluent
       to: 'unavailable'
       for: '00:30:00'
+    - platform: time_pattern
+      minutes: "/30"
   condition:
     - condition: state
       entity_id: input_boolean.dad_monitoring_enabled
@@ -952,6 +962,13 @@
     - condition: time
       after: '08:00:00'
       before: '22:00:00'
+    # at least one camera is actually down right now, for 30+ minutes
+    - condition: template
+      value_template: >
+        {% set cams = ['camera.gramps_living_room_fluent',
+                       'camera.gramps_conservatory_fluent',
+                       'camera.gramps_kitchen_fluent'] %}
+        {{ cams | select('is_state', 'unavailable') | list | count > 0 }}
     - condition: template
       value_template: >
         {% set last = states('input_datetime.dad_camera_alert_sent') %}
@@ -973,7 +990,12 @@
         data:
           html: >
             <h2 style="color: #f0ad4e;">📷 Camera Offline</h2>
-            <p><strong>{{ trigger.to_state.attributes.friendly_name if trigger.to_state is defined else 'A camera' }}</strong> has been unreachable for over 30 minutes.</p>
+            <p><strong>
+            {%- set cams = {'camera.gramps_living_room_fluent': 'Living Room',
+                            'camera.gramps_conservatory_fluent': 'Conservatory',
+                            'camera.gramps_kitchen_fluent': 'Kitchen'} -%}
+            {%- set down = cams.items() | selectattr(0, 'in', states | selectattr('state','eq','unavailable') | map(attribute='entity_id') | list) | map(attribute=1) | list -%}
+            {{ down | join(' and ') if down else 'A camera' }}</strong> unreachable for over 30 minutes.</p>
             <p>The cameras are now the main way the system sees Dad in his chair, so a dead one leaves a real gap in coverage.</p>
             <table style="border-collapse: collapse; margin: 20px 0;">
               <tr><td style="padding: 8px; border: 1px solid #ddd;">📺 Living Room</td>

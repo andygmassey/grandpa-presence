@@ -120,42 +120,76 @@
 - id: 'dad_track_bedroom_sensor_update'
   alias: 'Dad - Track Bedroom Sensor Update'
   mode: restart
+  # v2.5 (2026-09-10): liveness is measured from last_reported, NOT from state
+  # changes. A state-change test cannot separate "sensor healthy, room quiet"
+  # from "integration dead" - at 3am nothing changes, so the old test called a
+  # perfectly healthy sensor stale and fired a recovery reload every 10 minutes,
+  # ~100 times a day. Measured: reload rate correlated -0.72 with household
+  # activity, i.e. the quieter the house the harder it "recovered" a working
+  # sensor. last_reported advances on every poll even when the value is
+  # unchanged (measured median silence 1s, p99 10s), so it answers the question
+  # the alert actually asks. See CLAUDE.md v2.5.
   trigger:
-    # Trigger on illumination changes (happens frequently as light changes)
+    - platform: time_pattern
+      minutes: "/1"
     - platform: state
-      entity_id: sensor.xiaomi_03_85df_illumination
-    # Also trigger on occupancy changes
-    - platform: state
-      entity_id: sensor.xiaomi_03_85df_occupancy_sensor
+      entity_id:
+        - sensor.xiaomi_03_85df_illumination
+        - sensor.xiaomi_03_85df_occupancy_sensor
   condition:
+    # Never let a missing entity write a 1970 timestamp - that would read as
+    # infinitely stale and recreate the exact reload storm this change removes.
     - condition: template
-      value_template: "{{ trigger.to_state.state not in ['unavailable', 'unknown', ''] }}"
+      value_template: >
+        {% set a = states.sensor.xiaomi_03_85df_occupancy_sensor %}
+        {% set b = states.sensor.xiaomi_03_85df_illumination %}
+        {% set ok = ['unavailable', 'unknown', ''] %}
+        {{ (a is not none and a.state not in ok and a.last_reported is not none)
+           or (b is not none and b.state not in ok and b.last_reported is not none) }}
   action:
     - service: input_datetime.set_datetime
       target:
         entity_id: input_datetime.bedroom_sensor_last_update
       data:
-        datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+        datetime: >
+          {% set a = states.sensor.xiaomi_03_85df_occupancy_sensor %}
+          {% set b = states.sensor.xiaomi_03_85df_illumination %}
+          {% set ok = ['unavailable', 'unknown', ''] %}
+          {% set ta = (a.last_reported | as_timestamp(0)) if (a and a.state not in ok) else 0 %}
+          {% set tb = (b.last_reported | as_timestamp(0)) if (b and b.state not in ok) else 0 %}
+          {{ [ta, tb] | max | timestamp_custom('%Y-%m-%d %H:%M:%S') }}
 
 - id: 'dad_track_shower_room_sensor_update'
   alias: 'Dad - Track Shower Room Sensor Update'
   mode: restart
+  # v2.5: see the bedroom tracker above for why this measures last_reported.
   trigger:
-    # Trigger on illumination changes (happens frequently as light changes)
+    - platform: time_pattern
+      minutes: "/1"
     - platform: state
-      entity_id: sensor.xiaomi_03_b987_illumination
-    # Also trigger on occupancy changes
-    - platform: state
-      entity_id: sensor.xiaomi_03_b987_occupancy_sensor
+      entity_id:
+        - sensor.xiaomi_03_b987_illumination
+        - sensor.xiaomi_03_b987_occupancy_sensor
   condition:
     - condition: template
-      value_template: "{{ trigger.to_state.state not in ['unavailable', 'unknown', ''] }}"
+      value_template: >
+        {% set a = states.sensor.xiaomi_03_b987_occupancy_sensor %}
+        {% set b = states.sensor.xiaomi_03_b987_illumination %}
+        {% set ok = ['unavailable', 'unknown', ''] %}
+        {{ (a is not none and a.state not in ok and a.last_reported is not none)
+           or (b is not none and b.state not in ok and b.last_reported is not none) }}
   action:
     - service: input_datetime.set_datetime
       target:
         entity_id: input_datetime.shower_room_sensor_last_update
       data:
-        datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+        datetime: >
+          {% set a = states.sensor.xiaomi_03_b987_occupancy_sensor %}
+          {% set b = states.sensor.xiaomi_03_b987_illumination %}
+          {% set ok = ['unavailable', 'unknown', ''] %}
+          {% set ta = (a.last_reported | as_timestamp(0)) if (a and a.state not in ok) else 0 %}
+          {% set tb = (b.last_reported | as_timestamp(0)) if (b and b.state not in ok) else 0 %}
+          {{ [ta, tb] | max | timestamp_custom('%Y-%m-%d %H:%M:%S') }}
 
 # -----------------------------------------------------
 # DAYTIME ALERT - No activity (configurable via input_number.daytime_alert_hours)

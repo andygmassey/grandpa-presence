@@ -1094,3 +1094,97 @@ clean only because HA rotates it on restart.
 **General lesson: test the layer that actually fails.** Two of the three
 incidents this week were silent alert-delivery failures that every existing
 check called healthy.
+
+### 2026-09-10: The recovery mechanism was causing the failure (v2.5)
+
+Found while verifying that today's alerts had fired. Nothing was reported broken;
+this was invisible from the outside.
+
+**`Dad - Xiaomi Quick Reload` had fired 313 times in 72 hours** - every ~11
+minutes, day and night, on Dad's Pi, and 298 times on Gran's. It is a recovery
+action. It was running as a permanent state.
+
+#### What it was actually doing
+
+| Measurement | Result |
+|---|---|
+| Median gap between reloads | **11.0 min** (min 10.2) - pinned to the 600s rate limit |
+| "Xiaomi cloud dropouts" within 30s of a reload | **406 of 410 (99%)**, median delay **0.0s** |
+| Reload rate vs. household activity, by hour | **Pearson r = -0.72** |
+| Overnight rate (20:00-05:00) | 5.5/h, the ceiling |
+| Busy afternoon rate | 2.0/h |
+
+Two conclusions, both measured, not inferred:
+
+1. **The documented "Xiaomi dropouts every 11 minutes, 2,020 per 10 days" were
+   this system's own reloads.** `homeassistant.reload_config_entry` unloads the
+   integration, and its entities go `unavailable` for ~2 seconds while it comes
+   back. That *is* the blip. It was never a Xiaomi cloud problem. The v1.8
+   sticky-occupancy templates were built to paper over a wound that was
+   self-inflicted. (They are harmless and stay - but the premise was wrong.)
+2. **The staleness test measured the wrong property.** It asked "has the value
+   changed recently", using `input_datetime.*_sensor_last_update`, which the
+   trackers only advanced on an illumination or occupancy *change*. At 3am in an
+   empty room nothing changes - so a perfectly healthy sensor is indistinguishable
+   from a dead integration. Hence the -0.72 correlation: **the quieter the house,
+   the harder the system "recovered" a sensor that was working perfectly.**
+
+This is the same failure as the v2.0 metric error and the kitchen-camera false
+zero: *"found nothing" and "could not look" printing identically.*
+
+#### Why it mattered
+
+~100 needless integration reloads per day per Pi, ~200 across both houses, each
+one a fresh cloud login. CLAUDE.md documents recurring `MiCloudException: Too many
+failures when login to Xiaomi` and auth expiry "every 1-2 weeks" requiring manual
+2FA. **A reload storm at that rate is a very plausible cause of the lockouts the
+storm exists to recover from.** Not proven - stated as the leading hypothesis, and
+now testable: if the 2FA expiries stop, that was it.
+
+#### The fix
+
+Liveness is now measured from **`last_reported`**, which HA advances on every poll
+even when the value is unchanged. Measured on Dad's sensors: median silence
+between reports **1 second**, p99 10s. The two tracker automations now run on a
+`time_pattern` every minute and write the sensor's `last_reported` into the
+existing helper, so **all nine downstream template blocks were left untouched** and
+simply became correct.
+
+| Threshold | Old test (state change) | New test (last_reported) |
+|---|---|---|
+| 600s "stale" | ~100 firings/day | **1 firing in 96h** (0.2/day) |
+
+The one remaining firing is the HA restart window, which genuinely is a gap in
+reporting.
+
+**Critical detail, and a bug in the first version of this fix:** when the cloud
+really dies, xiaomi_miot sets its entities to `unavailable` - and *that is itself a
+report*, so `last_reported` keeps advancing and staleness would never be detected
+again. The first deployment had exactly this hole. Both trackers now require the
+state to be a real value before counting the report:
+
+```jinja
+{% set ok = ['unavailable', 'unknown', ''] %}
+{% set ta = (a.last_reported | as_timestamp(0)) if (a and a.state not in ok) else 0 %}
+```
+
+So: healthy but quiet -> fresh, no false alarm. Cloud dead -> entities go
+unavailable -> helper stops advancing -> staleness detected as designed.
+
+#### Gotchas found while doing this
+
+- **`last_triggered` is NOT recorded.** HA lists it in the automation platform's
+  `_unrecorded_attributes`, so the recorder stores only `friendly_name`. Querying
+  the states table for it returns `None` for every automation and looks exactly
+  like "nothing has ever fired". The readable surface is the **`automation_triggered`
+  event** in the `events` table. A uniform zero across 22 rows is the tell.
+- **`last_reported_ts` is NULL in the recorder for most rows.** Rows are only
+  written on change, so a NULL there says nothing about the live state object.
+  Gran's looked entirely NULL while her sensors were reporting normally.
+- **Gran's HA blocks on `upnp` at every restart** - roughly 2-4 minutes of
+  "Waiting for integrations to complete setup" during which **no automation
+  fires**. It does complete. Do not diagnose a template as broken inside that
+  window; check the bootstrap line first.
+- **Gran's `~/homeassistant` directory is owned by root** (the files inside are
+  world-writable). `cp` into it needs sudo; overwriting an existing file with
+  `cat > file` works.

@@ -990,12 +990,12 @@
         data:
           html: >
             <h2 style="color: #f0ad4e;">📷 Camera Offline</h2>
-            <p><strong>
-            {%- set cams = {'camera.gramps_living_room_fluent': 'Living Room',
-                            'camera.gramps_conservatory_fluent': 'Conservatory',
-                            'camera.gramps_kitchen_fluent': 'Kitchen'} -%}
-            {%- set down = cams.items() | selectattr(0, 'in', states | selectattr('state','eq','unavailable') | map(attribute='entity_id') | list) | map(attribute=1) | list -%}
-            {{ down | join(' and ') if down else 'A camera' }}</strong> unreachable for over 30 minutes.</p>
+            <p><strong>{{ [
+                 'Living Room' if is_state('camera.gramps_living_room_fluent','unavailable') else '',
+                 'Conservatory' if is_state('camera.gramps_conservatory_fluent','unavailable') else '',
+                 'Kitchen' if is_state('camera.gramps_kitchen_fluent','unavailable') else ''
+               ] | select | list | join(' and ') or 'A camera' }}</strong> unreachable for over 30 minutes.</p>
+            <p>The table below shows the current state of all three.</p>
             <p>The cameras are now the main way the system sees Dad in his chair, so a dead one leaves a real gap in coverage.</p>
             <table style="border-collapse: collapse; margin: 20px 0;">
               <tr><td style="padding: 8px; border: 1px solid #ddd;">📺 Living Room</td>

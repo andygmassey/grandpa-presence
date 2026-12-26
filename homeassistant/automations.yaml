@@ -905,6 +905,13 @@
     - platform: time_pattern
       minutes: "/15"
   condition:
+    # TEMP 2026-09-15: the kitchen camera is the 'up for the day' source. While it
+    # is unreachable this alert falls back to the chair estimate, which reports
+    # 00:00:00 (unclear) and fires on a man who has been up for hours. Suppress
+    # rather than cry wolf. Remove when the cameras are back.
+    - condition: template
+      value_template: >
+        {{ not is_state('camera.gramps_kitchen_fluent', 'unavailable') }}
     - condition: state
       entity_id: input_boolean.dad_monitoring_enabled
       state: 'on'
@@ -1009,7 +1016,9 @@
         {% if last in ['unknown', 'unavailable', ''] %}
           true
         {% else %}
-          {{ (as_timestamp(now()) - (as_timestamp(last) | default(0))) > 21600 }}
+          {# TEMP 2026-09-15: 6h -> 24h while all three cameras are down at Dad's,
+             to stop the alert re-firing four times a day. Restore 21600 once they are back. #}
+          {{ (as_timestamp(now()) - (as_timestamp(last) | default(0))) > 86400 }}
         {% endif %}
   action:
     - service: input_datetime.set_datetime

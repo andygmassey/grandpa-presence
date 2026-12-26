@@ -75,19 +75,28 @@ for c in ("homeassistant", "influxdb", "grafana"):
         problems.append("container %s is not running" % c)
 
 # 4. is anything still being sensed?
+# 2026-12-26: Dad's house is empty now, so activity silence is EXPECTED there.
+# For Dad's Pi this became a recorder heartbeat (any fresh state row). Gran's
+# side keeps the activity check.
 try:
     db = CFG + "/home-assistant_v2.db"
     con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-    ent = "input_datetime.mil_last_activity" if IS_GRAN else "input_datetime.dad_last_activity"
-    row = con.execute(
-        "select max(s.last_updated_ts) from states s join states_meta m "
-        "on s.metadata_id=m.metadata_id where m.entity_id=?", (ent,)).fetchone()
+    if IS_GRAN:
+        ent = "input_datetime.mil_last_activity"
+        row = con.execute(
+            "select max(s.last_updated_ts) from states s join states_meta m "
+            "on s.metadata_id=m.metadata_id where m.entity_id=?", (ent,)).fetchone()
+    else:
+        row = con.execute(
+            "select max(s.last_updated_ts) from states s "
+            "where s.last_updated_ts is not null").fetchone()
     if not row or not row[0]:
         problems.append("no activity data at all in the recorder")
     else:
         hrs = (datetime.datetime.now().timestamp() - row[0]) / 3600.0
         if hrs > 12:
-            problems.append("no sensor activity recorded for %.0f hours" % hrs)
+            what = "no sensor activity recorded" if IS_GRAN else "recorder silent"
+            problems.append("%s for %.0f hours" % (what, hrs))
 except Exception as e:
     problems.append("could not read the recorder (%s)" % type(e).__name__)
 
@@ -130,9 +139,18 @@ try:
 except Exception:
     st_pre = {}
 
-peer_code = sh("curl -s -o /dev/null -m 15 -w '%%{http_code}' http://%s:8123/" % PEER_IP)
-peer_ok = (peer_code == "200")
-misses = 0 if peer_ok else int(st_pre.get("peer_misses", 0)) + 1
+# 2026-12-25: peer monitoring disabled by agreement - the two systems no
+# longer watch each other (Dad's system retired/repurposed; Gran no longer
+# alerts if gramps goes dark). Payload keys kept so dashboard JSON is unchanged.
+PEER_MONITORING = False
+
+if PEER_MONITORING:
+    peer_code = sh("curl -s -o /dev/null -m 15 -w '%%{http_code}' http://%s:8123/" % PEER_IP)
+    peer_ok = (peer_code == "200")
+    misses = 0 if peer_ok else int(st_pre.get("peer_misses", 0)) + 1
+else:
+    peer_ok = None
+    misses = 0
 peer_problems = []
 if misses >= 2:
     peer_problems.append(

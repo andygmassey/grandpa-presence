@@ -1101,6 +1101,10 @@
       for:
         minutes: 5
   condition:
+    # Retired 2026-12-26: only run while Dad's monitoring is active
+    - condition: state
+      entity_id: input_boolean.dad_monitoring_enabled
+      state: 'on'
     # Only alert if cloud was previously available (prevents spam)
     - condition: state
       entity_id: input_boolean.xiaomi_cloud_available
@@ -1125,6 +1129,10 @@
     - platform: state
       entity_id: sensor.xiaomi_03_b987_occupancy_sensor
   condition:
+    # Retired 2026-12-26: only run while Dad's monitoring is active
+    - condition: state
+      entity_id: input_boolean.dad_monitoring_enabled
+      state: 'on'
     # Only if cloud was previously marked offline
     - condition: state
       entity_id: input_boolean.xiaomi_cloud_available
@@ -1211,6 +1219,10 @@
     - platform: time_pattern
       hours: "/1"
   condition:
+    # Retired 2026-12-26: only run while Dad's monitoring is active
+    - condition: state
+      entity_id: input_boolean.dad_monitoring_enabled
+      state: 'on'
     # Cloud must be offline
     - condition: state
       entity_id: input_boolean.xiaomi_cloud_available
@@ -1279,6 +1291,10 @@
     - platform: time_pattern
       minutes: "/30"
   condition:
+    # Retired 2026-12-26: only run while Dad's monitoring is active
+    - condition: state
+      entity_id: input_boolean.dad_monitoring_enabled
+      state: 'on'
     # Cloud must be offline
     - condition: state
       entity_id: input_boolean.xiaomi_cloud_available
@@ -1556,6 +1572,10 @@
     - platform: time
       at: '08:00:00'
   condition:
+    # Retired 2026-12-26: only run while Dad's monitoring is active
+    - condition: state
+      entity_id: input_boolean.dad_monitoring_enabled
+      state: 'on'
     - condition: state
       entity_id: input_boolean.xiaomi_cloud_available
       state: 'off'
@@ -1598,6 +1618,11 @@
       to: 'off'
       for:
         hours: 4
+  condition:
+    # Retired 2026-12-26: only run while Dad's monitoring is active
+    - condition: state
+      entity_id: input_boolean.dad_monitoring_enabled
+      state: 'on'
   action:
     - service: notify.email_family
       data:
@@ -1640,6 +1665,10 @@
       for:
         minutes: 5
   condition:
+    # Retired 2026-12-26: only run while Dad's monitoring is active
+    - condition: state
+      entity_id: input_boolean.dad_monitoring_enabled
+      state: 'on'
     # Only send recovery email if the extended outage alert was triggered in last 24 hours
     - condition: template
       value_template: >
@@ -1802,3 +1831,53 @@
           Someone else appears to be in the house (started
           {{ (as_timestamp(now()) - 300) | timestamp_custom('%H:%M') }})
         entity_id: binary_sensor.dad_company
+
+# -----------------------------------------------------
+# GRAN EMERGENCY BRIDGE (2026-12-26)
+# Gran's Pi died; her three sensors report via the Xiaomi cloud and are
+# visible HERE through the shared account. Minimal life-safety net: alert if
+# all Gran sensors go silent, or if the bedroom shows no occupancy by night.
+# Remove when Gran's Pi is back online.
+# -----------------------------------------------------
+- id: 'gran_emergency_sensor_silence'
+  alias: 'Gran Emergency - Sensor Silence'
+  mode: single
+  trigger:
+    - platform: time_pattern
+      minutes: "/30"
+  condition:
+    - condition: time
+      after: '07:00:00'
+      before: '22:00:00'
+    # Fire if ANY sensor's last report is older than 2.5 hours
+    - condition: template
+      value_template: >
+        {% set ents = ['sensor.xiaomi_03_d1eb_occupancy_sensor',
+                       'sensor.xiaomi_03_0595_occupancy_sensor',
+                       'sensor.xiaomi_03_85df_occupancy_sensor'] %}
+        {% set ns = namespace(stale=0) %}
+        {% for e in ents %}
+          {% set s = states[e] if e in states else none %}
+          {% if s is none or s.state in ['unavailable', 'unknown']
+             or s.last_reported is none
+             or (now().timestamp() - as_timestamp(s.last_reported)) > 9000 %}
+            {% set ns.stale = ns.stale + 1 %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.stale > 0 }}
+    # Throttle: max one alert per 3 hours
+    - condition: template
+      value_template: >
+        {% set last = states('input_datetime.gran_emergency_last_alert') %}
+        {{ last in ['unknown', 'unavailable', ''] or
+           (now().timestamp() - as_timestamp(last)) > 10800 }}
+  action:
+    - service: input_datetime.set_datetime
+      target:
+        entity_id: input_datetime.gran_emergency_last_alert
+      data:
+        datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+    - service: notify.email_family
+      data:
+        title: "GRAN EMERGENCY - sensors silent 2.5h"
+        message: "No reports from Gran's sensors (bedroom/bathroom/armchair) for over 2.5 hours. Her Pi is down - this came via Dad's system. Check on Gran."

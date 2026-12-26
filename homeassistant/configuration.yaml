@@ -80,6 +80,10 @@ notify:
 
 # Input helpers for Dad monitoring
 input_datetime:
+  gran_emergency_last_alert:
+    name: Gran Emergency Last Alert
+    has_date: true
+    has_time: true
   dad_last_activity:
     name: Dad Last Activity
     has_date: true
@@ -160,7 +164,10 @@ input_boolean:
   dad_monitoring_enabled:
     name: Dad Monitoring Enabled
     icon: mdi:shield-home
-    initial: true
+    # 2026-12-26: forced OFF at startup - Dad passed away Dec 2026 and the
+    # house is empty; the care-monitoring alerts (7 automations gate on this)
+    # are silenced while the Pi is repurposed as an empty-house minder.
+    initial: false
   xiaomi_cloud_available:
     name: Xiaomi Cloud Available
     icon: mdi:cloud-check

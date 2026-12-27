@@ -1184,6 +1184,12 @@
           {{ bedroom_age > stale_threshold or shower_age > stale_threshold }}
         {% endif %}
   condition:
+    # Retired 2026-12-27: reloading the shared miot entry drops Gran's
+    # bridge sensors from the state machine; Dad's sensor staleness inputs
+    # are permanently stale now, so this fired every 10 minutes.
+    - condition: state
+      entity_id: input_boolean.dad_monitoring_enabled
+      state: 'on'
     # Only if last quick reload was more than 10 minutes ago (v1.5.2)
     - condition: template
       value_template: >
@@ -1849,42 +1855,65 @@
     - condition: time
       after: '07:00:00'
       before: '22:00:00'
-    # Fire only when the cloud link to Gran's house is actually broken:
-    # a sensor unavailable for 15+ minutes (hub/internet dead, not a cloud
-    # blip), a sensor missing entirely, or ALL THREE silent 6+ hours.
-    # last_updated is used because last_reported is not reliable in
-    # templates on this HA build (see 2026-12-27 incident).
-    - condition: template
-      value_template: >
-        {% set ents = ['sensor.xiaomi_03_d1eb_occupancy_sensor',
-                       'sensor.xiaomi_03_0595_occupancy_sensor',
-                       'sensor.xiaomi_03_85df_occupancy_sensor'] %}
-        {% set ns = namespace(stale=0, dead=0) %}
-        {% for e in ents %}
-          {% set s = states[e] if e in states else none %}
-          {% if s is none %}
-            {% set ns.dead = ns.dead + 1 %}
-          {% elif s.state in ['unavailable', 'unknown']
-             and (now().timestamp() - as_timestamp(s.last_changed)) > 900 %}
-            {% set ns.dead = ns.dead + 1 %}
-          {% elif (now().timestamp() - as_timestamp(s.last_updated)) > 21600 %}
-            {% set ns.stale = ns.stale + 1 %}
-          {% endif %}
-        {% endfor %}
-        {{ ns.dead > 0 or ns.stale == 3 }}
-    # Throttle: max one alert per 3 hours
+    # Two-stage alerting: a single tick can never fire. Persistent 15-min
+    # unavailability fires immediately; anything else (entities missing
+    # during a Xiaomi-cloud reload blip, or all three silent 6h+) must be
+    # seen at TWO consecutive ticks (~30-60 min) before firing. 2026-12-27:
+    # three false alarms were all single-tick artifacts of this kind.
     - condition: template
       value_template: >
         {% set last = states('input_datetime.gran_emergency_last_alert') %}
         {{ last in ['unknown', 'unavailable', ''] or
            (now().timestamp() - as_timestamp(last)) > 10799 }}
   action:
-    - service: input_datetime.set_datetime
-      target:
-        entity_id: input_datetime.gran_emergency_last_alert
-      data:
-        datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
-    - service: notify.email_family
-      data:
-        title: "GRAN EMERGENCY - sensor link down"
-        message: "Gran's sensors are unreachable via the Xiaomi cloud (hub/internet down at Gran's), or all silent 6h+. Her Pi is down - this came via Dad's system. Check on Gran."
+    - variables:
+        eval: >
+          {% set ents = ['sensor.xiaomi_03_d1eb_occupancy_sensor',
+                         'sensor.xiaomi_03_0595_occupancy_sensor',
+                         'sensor.xiaomi_03_85df_occupancy_sensor'] %}
+          {% set ns = namespace(stale=0, dead=0, missing=0) %}
+          {% for e in ents %}
+            {% set s = states[e] if e in states else none %}
+            {% if s is none %}
+              {% set ns.missing = ns.missing + 1 %}
+            {% elif s.state in ['unavailable', 'unknown']
+               and (now().timestamp() - as_timestamp(s.last_changed)) > 900 %}
+              {% set ns.dead = ns.dead + 1 %}
+            {% elif (now().timestamp() - as_timestamp(s.last_updated)) > 21600 %}
+              {% set ns.stale = ns.stale + 1 %}
+            {% endif %}
+          {% endfor %}
+          {% if ns.dead > 0 %}
+            fire
+          {% elif ns.missing > 0 or ns.stale == 3 %}
+            {{ 'fire' if states('input_boolean.gran_alert_confirm') == 'on' else 'arm' }}
+          {% else %}
+            clear
+          {% endif %}
+    - choose:
+        - conditions: "{{ eval == 'fire' }}"
+          sequence:
+            - service: input_datetime.set_datetime
+              target:
+                entity_id: input_datetime.gran_emergency_last_alert
+              data:
+                datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+            - service: notify.email_family
+              data:
+                title: "GRAN EMERGENCY - sensor link down"
+                message: >
+                  Gran's sensors unreachable via the Xiaomi cloud (hub or
+                  internet down at Gran's). Her Pi is down - this came via
+                  Dad's system. Check on Gran.
+            - service: input_boolean.turn_off
+              target:
+                entity_id: input_boolean.gran_alert_confirm
+        - conditions: "{{ eval == 'arm' }}"
+          sequence:
+            - service: input_boolean.turn_on
+              target:
+                entity_id: input_boolean.gran_alert_confirm
+      default:
+        - service: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.gran_alert_confirm

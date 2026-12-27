@@ -1849,22 +1849,26 @@
     - condition: time
       after: '07:00:00'
       before: '22:00:00'
-    # Fire if ANY sensor's last report is older than 2.5 hours
+    # Fire only when the cloud link to Gran's house is actually broken:
+    # any sensor unavailable/unknown/missing (hub or internet dead), or ALL
+    # THREE silent 6+ hours (covers a silent drop). Single idle sensors do
+    # NOT fire - occupancy sensors legitimately hold state overnight.
     - condition: template
       value_template: >
         {% set ents = ['sensor.xiaomi_03_d1eb_occupancy_sensor',
                        'sensor.xiaomi_03_0595_occupancy_sensor',
                        'sensor.xiaomi_03_85df_occupancy_sensor'] %}
-        {% set ns = namespace(stale=0) %}
+        {% set ns = namespace(stale=0, dead=0) %}
         {% for e in ents %}
           {% set s = states[e] if e in states else none %}
-          {% if s is none or s.state in ['unavailable', 'unknown']
-             or s.last_reported is none
-             or (now().timestamp() - as_timestamp(s.last_reported)) > 9000 %}
+          {% if s is none or s.state in ['unavailable', 'unknown'] %}
+            {% set ns.dead = ns.dead + 1 %}
+          {% elif s.last_reported is none
+             or (now().timestamp() - as_timestamp(s.last_reported)) > 21600 %}
             {% set ns.stale = ns.stale + 1 %}
           {% endif %}
         {% endfor %}
-        {{ ns.stale > 0 }}
+        {{ ns.dead > 0 or ns.stale == 3 }}
     # Throttle: max one alert per 3 hours
     - condition: template
       value_template: >
@@ -1879,5 +1883,5 @@
         datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
     - service: notify.email_family
       data:
-        title: "GRAN EMERGENCY - sensors silent 2.5h"
-        message: "No reports from Gran's sensors (bedroom/bathroom/armchair) for over 2.5 hours. Her Pi is down - this came via Dad's system. Check on Gran."
+        title: "GRAN EMERGENCY - sensor link down"
+        message: "Gran's sensors are unreachable via the Xiaomi cloud (hub/internet down at Gran's), or all silent 6h+. Her Pi is down - this came via Dad's system. Check on Gran."

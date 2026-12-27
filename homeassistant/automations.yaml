@@ -1850,9 +1850,10 @@
       after: '07:00:00'
       before: '22:00:00'
     # Fire only when the cloud link to Gran's house is actually broken:
-    # any sensor unavailable/unknown/missing (hub or internet dead), or ALL
-    # THREE silent 6+ hours (covers a silent drop). Single idle sensors do
-    # NOT fire - occupancy sensors legitimately hold state overnight.
+    # a sensor unavailable for 15+ minutes (hub/internet dead, not a cloud
+    # blip), a sensor missing entirely, or ALL THREE silent 6+ hours.
+    # last_updated is used because last_reported is not reliable in
+    # templates on this HA build (see 2026-12-27 incident).
     - condition: template
       value_template: >
         {% set ents = ['sensor.xiaomi_03_d1eb_occupancy_sensor',
@@ -1861,10 +1862,12 @@
         {% set ns = namespace(stale=0, dead=0) %}
         {% for e in ents %}
           {% set s = states[e] if e in states else none %}
-          {% if s is none or s.state in ['unavailable', 'unknown'] %}
+          {% if s is none %}
             {% set ns.dead = ns.dead + 1 %}
-          {% elif s.last_reported is none
-             or (now().timestamp() - as_timestamp(s.last_reported)) > 21600 %}
+          {% elif s.state in ['unavailable', 'unknown']
+             and (now().timestamp() - as_timestamp(s.last_changed)) > 900 %}
+            {% set ns.dead = ns.dead + 1 %}
+          {% elif (now().timestamp() - as_timestamp(s.last_updated)) > 21600 %}
             {% set ns.stale = ns.stale + 1 %}
           {% endif %}
         {% endfor %}
@@ -1874,7 +1877,7 @@
       value_template: >
         {% set last = states('input_datetime.gran_emergency_last_alert') %}
         {{ last in ['unknown', 'unavailable', ''] or
-           (now().timestamp() - as_timestamp(last)) > 10800 }}
+           (now().timestamp() - as_timestamp(last)) > 10799 }}
   action:
     - service: input_datetime.set_datetime
       target:

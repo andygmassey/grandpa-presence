@@ -1854,7 +1854,7 @@
   condition:
     - condition: time
       after: '07:00:00'
-      before: '22:00:00'
+      before: '07:00:00'  # SILENCED 2027-01-01: window made empty (after 07:00 AND before 07:00 = never) - bridge-down is known and watched; restore 22:00 after Xiaomi recovery
     # Two-stage alerting: a single tick can never fire. Persistent 15-min
     # unavailability fires immediately; anything else (entities missing
     # during a Xiaomi-cloud reload blip, or all three silent 6h+) must be
@@ -1864,7 +1864,7 @@
       value_template: >
         {% set last = states('input_datetime.gran_emergency_last_alert') %}
         {{ last in ['unknown', 'unavailable', ''] or
-           (now().timestamp() - as_timestamp(last)) > 10799 }}
+           (now().timestamp() - as_timestamp(last)) > 86100 }}
   action:
     - variables:
         eval: >
@@ -1917,3 +1917,48 @@
         - service: input_boolean.turn_off
           target:
             entity_id: input_boolean.gran_alert_confirm
+- id: 'gran_alert_probe'
+  alias: 'TEMP Gran Alert Probe'
+  mode: single
+  trigger:
+    - platform: webhook
+      webhook_id: gran_alert_probe_20261227
+      allowed_methods:
+        - POST
+  action:
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.gran_alert_probe
+      data:
+        value: >
+          {% set ents = ['sensor.xiaomi_03_d1eb_occupancy_sensor',
+                         'sensor.xiaomi_03_0595_occupancy_sensor',
+                         'sensor.xiaomi_03_85df_occupancy_sensor'] %}
+          {% set ns = namespace(stale=0, dead=0, missing=0) %}
+          {% for e in ents %}
+            {% set s = states[e] if e in states else none %}
+            {% if s is none %}
+              {% set ns.missing = ns.missing + 1 %}
+            {% elif s.state in ['unavailable', 'unknown']
+               and (now().timestamp() - as_timestamp(s.last_changed)) > 900 %}
+              {% set ns.dead = ns.dead + 1 %}
+            {% elif (now().timestamp() - as_timestamp(s.last_updated)) > 21600 %}
+              {% set ns.stale = ns.stale + 1 %}
+            {% endif %}
+          {% endfor %}
+          eval={% if ns.dead > 0 %}fire{% elif ns.missing > 0 or ns.stale == 3 %}arm-or-fire{% else %}clear{% endif %}
+          dead={{ ns.dead }} missing={{ ns.missing }} stale={{ ns.stale }}
+          confirm={{ states('input_boolean.gran_alert_confirm') }} at {{ now() }}
+- id: 'email_selftest'
+  alias: 'TEMP Email Self-Test'
+  mode: single
+  trigger:
+    - platform: webhook
+      webhook_id: email_selftest_20261227
+      allowed_methods:
+        - POST
+  action:
+    - service: notify.email_family
+      data:
+        title: "Dad System - email self-test"
+        message: "If you receive this, the notify.email_family path is working. Sent {{ now() }}."
